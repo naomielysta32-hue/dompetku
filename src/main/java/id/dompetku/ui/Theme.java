@@ -12,6 +12,7 @@ import javax.swing.text.*;
 import java.awt.*;
 import java.awt.event.*;
 import java.awt.geom.Ellipse2D;
+import java.awt.geom.Line2D;
 import java.awt.geom.Path2D;
 import java.awt.geom.RoundRectangle2D;
 import java.util.Locale;
@@ -148,6 +149,7 @@ public final class Theme {
     }
 
     public static void styleTree(Component c) {
+        if (c instanceof JComponent jc && Boolean.TRUE.equals(jc.getClientProperty("dk.skipStyle"))) return;
         if (c instanceof JComboBox<?> cb) styleCombo(cb);
         else if (c instanceof JTextField tf) styleField(tf);
         else if (c instanceof Container ct) {
@@ -166,6 +168,14 @@ public final class Theme {
         f.setOpaque(true);
         f.setBorder(new FieldBorder(f));
         onFocusRepaint(f);
+    }
+
+    public static JTextField searchField(String placeholder) {
+        return new SearchTextField(placeholder);
+    }
+
+    public static Border fieldBorder(JComponent owner, JComponent focusTarget, Insets insets) {
+        return new FieldBorder(owner, focusTarget, insets);
     }
 
     @SuppressWarnings({"unchecked", "rawtypes"})
@@ -357,6 +367,39 @@ public final class Theme {
                 }
                 l.setBackground(WHITE);
                 l.setForeground(TEXT);
+
+                boolean kadaluarsa = false;
+                for (int i = 0; i < tbl.getColumnCount(); i++) {
+                    if ("Status".equalsIgnoreCase(tbl.getColumnName(i))) {
+                        Object st = tbl.getValueAt(row, i);
+                        if (st != null && st.toString().toUpperCase(Locale.ROOT).contains("KADALUARSA")) {
+                            kadaluarsa = true;
+                        }
+                        break;
+                    }
+                }
+                if (kadaluarsa) {
+                    l.setBackground(new Color(0xF3, 0xF0, 0xE6));
+                    l.setForeground(HINT);
+                    if ("Status".equalsIgnoreCase(tbl.getColumnName(col))) {
+                        l.setForeground(new Color(0x9E, 0x4A, 0x4A));
+                        l.setFont(font(Font.BOLD, 13));
+                    }
+                    return l;
+                }
+
+                if ("Status".equalsIgnoreCase(tbl.getColumnName(col)) && val != null) {
+                    String s = val.toString().toUpperCase(Locale.ROOT);
+                    if (s.contains("AKTIF")) {
+                        l.setForeground(INCOME);
+                        l.setFont(font(Font.BOLD, 13));
+                    } else if (s.contains("TERJADWAL")) {
+                        l.setForeground(new Color(0x9A, 0x6B, 0x00));
+                        l.setFont(font(Font.BOLD, 13));
+                    }
+                    return l;
+                }
+
                 if ("Penggunaan".equalsIgnoreCase(tbl.getColumnName(col)) && val != null && val.toString().contains("Lebih")) {
                     l.setForeground(EXPENSE);
                     l.setFont(font(Font.BOLD, 14));
@@ -552,17 +595,72 @@ public final class Theme {
         }
     }
 
+    private static final class SearchTextField extends JTextField {
+        private final String placeholder;
+
+        SearchTextField(String placeholder) {
+            this.placeholder = placeholder;
+            putClientProperty("dk.styled", Boolean.TRUE);
+            setFont(font(Font.PLAIN, 14));
+            setForeground(CHARCOAL);
+            setBackground(Color.WHITE);
+            setCaretColor(CHARCOAL);
+            setSelectionColor(SELECTION);
+            setOpaque(true);
+            setBorder(new FieldBorder(this, this, new Insets(7, 36, 7, 12)));
+            setPreferredSize(new Dimension(260, 38));
+            setMinimumSize(new Dimension(180, 38));
+            onFocusRepaint(this);
+        }
+
+        @Override
+        protected void paintComponent(Graphics g0) {
+            super.paintComponent(g0);
+            Graphics2D g = (Graphics2D) g0.create();
+            g.setRenderingHint(RenderingHints.KEY_ANTIALIASING, RenderingHints.VALUE_ANTIALIAS_ON);
+            g.setRenderingHint(RenderingHints.KEY_TEXT_ANTIALIASING, RenderingHints.VALUE_TEXT_ANTIALIAS_ON);
+            g.setRenderingHint(RenderingHints.KEY_STROKE_CONTROL, RenderingHints.VALUE_STROKE_PURE);
+
+            int cy = getHeight() / 2;
+            g.setColor(hasFocus() ? GOLD : HINT);
+            g.setStroke(new BasicStroke(1.8f, BasicStroke.CAP_ROUND, BasicStroke.JOIN_ROUND));
+            g.draw(new Ellipse2D.Float(12f, cy - 5.5f, 9.5f, 9.5f));
+            g.draw(new Line2D.Float(20f, cy + 2.5f, 24.5f, cy + 7f));
+
+            if (getText().isEmpty() && placeholder != null) {
+                g.setColor(HINT);
+                g.setFont(font(Font.PLAIN, 13));
+                FontMetrics fm = g.getFontMetrics();
+                int ty = (getHeight() - fm.getHeight()) / 2 + fm.getAscent();
+                g.drawString(placeholder, 36, ty);
+            }
+            g.dispose();
+        }
+    }
+
     private static final class FieldBorder implements Border {
         private final JComponent owner;
-        FieldBorder(JComponent owner) { this.owner = owner; }
+        private final JComponent focusTarget;
+        private final Insets insets;
+
+        FieldBorder(JComponent owner) {
+            this(owner, owner, new Insets(9, 12, 9, 12));
+        }
+
+        FieldBorder(JComponent owner, JComponent focusTarget, Insets insets) {
+            this.owner = owner;
+            this.focusTarget = focusTarget == null ? owner : focusTarget;
+            this.insets = insets;
+        }
 
         @Override
         public void paintBorder(Component c, Graphics g0, int x, int y, int w, int h) {
             Graphics2D g = (Graphics2D) g0.create();
             g.setRenderingHint(RenderingHints.KEY_ANTIALIASING, RenderingHints.VALUE_ANTIALIAS_ON);
             Component fo = KeyboardFocusManager.getCurrentKeyboardFocusManager().getFocusOwner();
-            boolean focus = owner.hasFocus() || (owner instanceof JComboBox<?> cb
-                    && (cb.isPopupVisible() || (fo != null && SwingUtilities.isDescendingFrom(fo, owner))));
+            boolean focus = owner.hasFocus() || focusTarget.hasFocus()
+                    || (fo != null && SwingUtilities.isDescendingFrom(fo, owner))
+                    || (owner instanceof JComboBox<?> cb && cb.isPopupVisible());
             g.setColor(focus ? GOLD : BORDER);
             g.setStroke(new BasicStroke(focus ? 2f : 1f));
             float o = focus ? 1f : 0.5f;
@@ -570,7 +668,7 @@ public final class Theme {
             g.dispose();
         }
 
-        @Override public Insets getBorderInsets(Component c) { return new Insets(9, 12, 9, 12); }
+        @Override public Insets getBorderInsets(Component c) { return (Insets) insets.clone(); }
         @Override public boolean isBorderOpaque() { return false; }
     }
 
