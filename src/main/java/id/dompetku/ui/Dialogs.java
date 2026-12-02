@@ -179,7 +179,9 @@ public final class Dialogs {
                     ta.setBorder(new EmptyBorder(10, 12, 10, 12));
                     ta.setForeground(Theme.CHARCOAL);
                 }
-                c.setPreferredSize(new Dimension(420, 210));
+                if (!c.isPreferredSizeSet()) {
+                    c.setPreferredSize(new Dimension(440, 260));
+                }
             } else if (it instanceof JComponent jc) {
                 c = jc;
                 Theme.styleTree(c);
@@ -192,7 +194,7 @@ public final class Dialogs {
             }
 
             c.setAlignmentX(Component.LEFT_ALIGNMENT);
-            if (c instanceof JTextField || c instanceof JComboBox) {
+            if (c instanceof JTextField || c instanceof JComboBox || Boolean.TRUE.equals(c.getClientProperty("dk.fillWidth"))) {
                 c.setMaximumSize(new Dimension(Integer.MAX_VALUE, c.getPreferredSize().height));
             }
             panel.add(c);

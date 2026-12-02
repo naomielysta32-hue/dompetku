@@ -10,6 +10,7 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.sql.*;
+import java.text.NumberFormat;
 import java.time.LocalDate;
 import java.time.LocalDateTime;
 import java.time.LocalTime;
@@ -28,6 +29,7 @@ public class KeuanganDAO extends BaseDAO {
     // [OOP - Encapsulation]: Record membungkus baris hasil query menjadi struktur data immutable yang ringkas.
     public record DompetRow(long id, String nama, String jenis, BigDecimal saldo, BigDecimal saldoAwal) {}
     public record KategoriRow(long id, String nama, String jenis) {}
+    public record KategoriDetailRow(long id, String nama, String jenis, boolean bawaan) {}
     public record TransaksiRow(long id, LocalDateTime tanggal, String jenis, String dompet,
                                String kategori, BigDecimal nominal, String keterangan) {}
     public record Ringkasan(BigDecimal pemasukan, BigDecimal pengeluaran) {
@@ -58,6 +60,13 @@ public class KeuanganDAO extends BaseDAO {
         if (!"PEMASUKAN".equals(jenis) && !"PENGELUARAN".equals(jenis)) {
             throw new IllegalArgumentException("Jenis transaksi tidak valid.");
         }
+    }
+
+    private static String formatRupiah(BigDecimal n) {
+        NumberFormat nf = NumberFormat.getCurrencyInstance(Locale.forLanguageTag("id-ID"));
+        nf.setMinimumFractionDigits(0);
+        nf.setMaximumFractionDigits(0);
+        return nf.format(n == null ? BigDecimal.ZERO : n);
     }
 
     // ================= DOMPET =================
@@ -154,36 +163,135 @@ public class KeuanganDAO extends BaseDAO {
         return queryList(q, r -> new KategoriRow(r.getLong(1), r.getString(2), r.getString(3)), jenis, uid);
     }
 
+    public List<KategoriDetailRow> semuaKategori(long uid, String jenisFilter) throws SQLException {
+        boolean hasFilter = jenisFilter != null && !jenisFilter.isBlank();
+        if (hasFilter && !List.of("PEMASUKAN", "PENGELUARAN").contains(jenisFilter)) {
+            throw new IllegalArgumentException("Jenis kategori tidak valid.");
+        }
+        String q = """
+                SELECT id_kategori, nama_kategori, jenis_kategori, (id_pengguna IS NULL) AS bawaan
+                FROM kategori
+                WHERE (id_pengguna IS NULL OR id_pengguna=?)
+                """ + (hasFilter ? " AND jenis_kategori=? " : "") + """
+                ORDER BY jenis_kategori ASC, LOWER(nama_kategori) ASC, id_kategori ASC
+                """;
+        if (hasFilter) {
+            return queryList(q, r -> new KategoriDetailRow(r.getLong(1), r.getString(2), r.getString(3), r.getBoolean(4)),
+                    uid, jenisFilter);
+        }
+        return queryList(q, r -> new KategoriDetailRow(r.getLong(1), r.getString(2), r.getString(3), r.getBoolean(4)), uid);
+    }
+
     public void tambahKategori(long uid, String nama, String jenis) throws SQLException {
         if (nama == null || nama.isBlank()) throw new IllegalArgumentException("Nama kategori wajib diisi.");
-        if (nama.trim().length() > 80) throw new IllegalArgumentException("Nama kategori maksimal 80 karakter.");
+        String clean = nama.trim().replaceAll("\\s+", " ");
+        if (clean.length() > 80) throw new IllegalArgumentException("Nama kategori maksimal 80 karakter.");
         if (!List.of("PEMASUKAN", "PENGELUARAN").contains(jenis)) throw new IllegalArgumentException("Jenis kategori tidak valid.");
+
         try {
-            executeUpdate("INSERT INTO kategori(id_pengguna,nama_kategori,jenis_kategori) VALUES(?,?,?)",
-                    uid, nama.trim(), jenis);
+            inTransaction(c -> {
+                boolean duplikat = queryOne(c, """
+                        SELECT 1 FROM kategori
+                        WHERE (id_pengguna IS NULL OR id_pengguna=?)
+                          AND LOWER(TRIM(REGEXP_REPLACE(nama_kategori, '\\s+', ' ', 'g'))) = LOWER(?)
+                        LIMIT 1
+                        """, r -> true, uid, clean).isPresent();
+                if (duplikat) {
+                    throw new IllegalArgumentException("Kategori dengan nama \"" + clean + "\" sudah ada. Tidak boleh ada nama kategori yang sama.");
+                }
+                executeUpdate(c, "INSERT INTO kategori(id_pengguna,nama_kategori,jenis_kategori) VALUES(?,?,?)",
+                        uid, clean, jenis);
+            });
         } catch (SQLException e) {
             throw mapUnique(e, "Kategori dengan nama itu sudah ada.");
+        }
+    }
+
+    public void hapusKategori(long uid, long idKategori) throws SQLException {
+        try {
+            inTransaction(c -> {
+                Optional<Boolean> milik = queryOne(c,
+                        "SELECT (id_pengguna IS NULL) FROM kategori WHERE id_kategori=? AND (id_pengguna IS NULL OR id_pengguna=?)",
+                        r -> r.getBoolean(1), idKategori, uid);
+                if (milik.isEmpty()) throw new SQLException("Kategori tidak ditemukan.");
+                if (milik.get()) throw new SQLException("Kategori bawaan tidak dapat dihapus.");
+                executeUpdate(c, "DELETE FROM kategori WHERE id_kategori=? AND id_pengguna=?", idKategori, uid);
+            });
+        } catch (SQLException e) {
+            if ("23503".equals(e.getSQLState())) {
+                throw new SQLException("Kategori masih digunakan pada anggaran. Hapus anggaran terkait terlebih dahulu.");
+            }
+            throw e;
         }
     }
 
     // ================= TRANSAKSI & TRANSFER =================
 
     // [OOP - Polymorphism]: Parameter Transaksi memproses Pemasukan maupun Pengeluaran lewat method getJenisTransaksi().
-    public void tambahTransaksi(long uid, Transaksi t) throws SQLException {
+    public long tambahTransaksi(long uid, Transaksi t) throws SQLException {
         String ketTrx = t.getKeterangan() == null ? "" : t.getKeterangan().trim();
         if (ketTrx.startsWith(PREFIX_TRANSFER_KELUAR) || ketTrx.startsWith(PREFIX_TRANSFER_MASUK)) {
             throw new SQLException("Keterangan tidak boleh diawali \"Transfer Keluar:\" atau \"Transfer Masuk:\".");
         }
-        try (Connection c = DatabaseConnection.getConnection()) {
+        return inTransaction(c -> {
             if (!ownsWallet(c, uid, t.getIdDompet())) throw new SQLException("Dompet bukan milik akun ini.");
+            queryOne(c, "SELECT id_dompet FROM dompet WHERE id_dompet=? FOR UPDATE", r -> r.getLong(1), t.getIdDompet());
+
             if (t.getIdKategori() != null && !ownsCategory(c, uid, t.getIdKategori(), t.getJenisTransaksi())) {
                 throw new SQLException("Kategori tidak valid untuk pengguna/jenis transaksi.");
             }
-            if ("PENGELUARAN".equals(t.getJenisTransaksi()) && saldo(c, t.getIdDompet()).compareTo(t.getNominal()) < 0) {
-                throw new SQLException("Saldo dompet tidak mencukupi.");
+            if ("PENGELUARAN".equals(t.getJenisTransaksi())) {
+                if (saldo(c, t.getIdDompet()).compareTo(t.getNominal()) < 0) {
+                    throw new SQLException("Saldo dompet tidak mencukupi.");
+                }
+                if (t.getIdKategori() != null) {
+                    validasiAnggaran(c, uid, t.getIdKategori(), t.getTanggal(), t.getNominal());
+                }
             }
-            insertTransaksi(c, t.getIdDompet(), t.getIdKategori(), t.getJenisTransaksi(),
-                    t.getNominal(), t.getTanggal().atTime(LocalTime.now()), t.getKeterangan());
+            return insertTransaksi(c, t.getIdDompet(), t.getIdKategori(), t.getJenisTransaksi(),
+                    t.getNominal(), t.getTanggal().atTime(LocalTime.now()), ketTrx);
+        });
+    }
+
+    private void validasiAnggaran(Connection c, long uid, long idKategori, LocalDate tanggal, BigDecimal nominalBaru) throws SQLException {
+        String qAnggaran = """
+                SELECT a.id_anggaran, k.nama_kategori, a.periode_mulai, a.periode_selesai, a.batas_anggaran
+                FROM anggaran a
+                JOIN kategori k ON k.id_kategori = a.id_kategori
+                WHERE a.id_pengguna = ? AND a.id_kategori = ?
+                  AND ? BETWEEN a.periode_mulai AND a.periode_selesai
+                FOR UPDATE OF a
+                """;
+        List<Object[]> daftar = queryList(c, qAnggaran, r -> new Object[]{
+                r.getLong(1), r.getString(2), r.getDate(3).toLocalDate(),
+                r.getDate(4).toLocalDate(), r.getBigDecimal(5)
+        }, uid, idKategori, tanggal);
+
+        for (Object[] a : daftar) {
+            String namaKat = (String) a[1];
+            LocalDate mulai = (LocalDate) a[2];
+            LocalDate selesai = (LocalDate) a[3];
+            BigDecimal batas = (BigDecimal) a[4];
+
+            BigDecimal terpakai = queryOne(c, """
+                    SELECT COALESCE(SUM(t.nominal), 0)
+                    FROM transaksi t
+                    JOIN dompet d ON d.id_dompet = t.id_dompet
+                    WHERE d.id_pengguna = ? AND t.id_kategori = ?
+                      AND t.jenis_transaksi = 'PENGELUARAN'
+                      AND t.tanggal_transaksi::date BETWEEN ? AND ?
+                    """, r -> r.getBigDecimal(1), uid, idKategori, mulai, selesai).orElse(BigDecimal.ZERO);
+
+            BigDecimal sesudah = terpakai.add(nominalBaru);
+            if (sesudah.compareTo(batas) > 0) {
+                BigDecimal sisa = batas.subtract(terpakai).max(BigDecimal.ZERO);
+                throw new SQLException(
+                        "Transaksi ditolak! Nominal pengeluaran melebihi batas anggaran kategori '" + namaKat
+                                + "' (periode " + mulai + " s.d. " + selesai + ").\n"
+                                + "Batas Anggaran: " + formatRupiah(batas)
+                                + " | Terpakai: " + formatRupiah(terpakai)
+                                + " | Sisa Anggaran: " + formatRupiah(sisa));
+            }
         }
     }
 
@@ -208,10 +316,26 @@ public class KeuanganDAO extends BaseDAO {
         });
     }
 
-    private void insertTransaksi(Connection c, long idDompet, Long idKategori, String jenis,
+    private long insertTransaksi(Connection c, long idDompet, Long idKategori, String jenis,
                                  BigDecimal nominal, LocalDateTime waktu, String ket) throws SQLException {
-        String q = "INSERT INTO transaksi(id_dompet,id_kategori,jenis_transaksi,nominal,tanggal_transaksi,keterangan) VALUES(?,?,?,?,?,?)";
-        executeUpdate(c, q, idDompet, idKategori, jenis, nominal, waktu, ket);
+        String q = "INSERT INTO transaksi(id_dompet,id_kategori,jenis_transaksi,nominal,tanggal_transaksi,keterangan) "
+                + "VALUES(?,?,?,?,?,?) RETURNING id_transaksi";
+        return queryOne(c, q, r -> r.getLong(1), idDompet, idKategori, jenis, nominal, waktu, ket)
+                .orElseThrow(() -> new SQLException("Gagal menyimpan transaksi."));
+    }
+
+    public Optional<TransaksiRow> transaksiById(long uid, long idTransaksi) throws SQLException {
+        String q = """
+                SELECT t.id_transaksi, t.tanggal_transaksi, t.jenis_transaksi, d.nama_dompet,
+                       COALESCE(k.nama_kategori,'-'), t.nominal, COALESCE(t.keterangan,'')
+                FROM transaksi t
+                JOIN dompet d ON d.id_dompet=t.id_dompet
+                LEFT JOIN kategori k ON k.id_kategori=t.id_kategori
+                WHERE d.id_pengguna=? AND t.id_transaksi=?
+                """;
+        return queryOne(q, r -> new TransaksiRow(
+                r.getLong(1), r.getTimestamp(2).toLocalDateTime(), r.getString(3),
+                r.getString(4), r.getString(5), r.getBigDecimal(6), r.getString(7)), uid, idTransaksi);
     }
 
     private boolean ownsWallet(Connection c, long uid, long wallet) throws SQLException {
@@ -341,7 +465,8 @@ public class KeuanganDAO extends BaseDAO {
                                    AND t.jenis_transaksi='PENGELUARAN'
                                    AND t.tanggal_transaksi::date BETWEEN a.periode_mulai AND a.periode_selesai), 0) AS terpakai
                 FROM anggaran a JOIN kategori k ON k.id_kategori=a.id_kategori
-                WHERE a.id_pengguna=? ORDER BY a.periode_mulai DESC
+                WHERE a.id_pengguna=?
+                ORDER BY (a.periode_selesai >= CURRENT_DATE) DESC, a.periode_mulai DESC, a.id_anggaran DESC
                 """;
         return queryList(q, r -> rowStrings(r, 6), uid);
     }
@@ -356,6 +481,11 @@ public class KeuanganDAO extends BaseDAO {
         } catch (SQLException e) {
             throw mapUnique(e, "Anggaran untuk kategori dan periode itu sudah ada.");
         }
+    }
+
+    public void hapusAnggaran(long uid, long idAnggaran) throws SQLException {
+        int affected = executeUpdate("DELETE FROM anggaran WHERE id_anggaran=? AND id_pengguna=?", idAnggaran, uid);
+        if (affected == 0) throw new SQLException("Anggaran tidak ditemukan.");
     }
 
     // ================= TARGET TABUNGAN =================
@@ -384,8 +514,23 @@ public class KeuanganDAO extends BaseDAO {
     public void kontribusi(long uid, long target, BigDecimal nominal, String ket) throws SQLException {
         if (nominal == null || nominal.signum() <= 0) throw new IllegalArgumentException("Nominal kontribusi harus positif.");
         inTransaction(c -> {
-            queryOne(c, "SELECT id_target FROM target_tabungan WHERE id_target=? AND id_pengguna=? FOR UPDATE",
-                    r -> r.getLong(1), target, uid).orElseThrow(() -> new SQLException("Target tidak ditemukan."));
+            Object[] info = queryOne(c,
+                    "SELECT target_nominal, status_target FROM target_tabungan WHERE id_target=? AND id_pengguna=? FOR UPDATE",
+                    r -> new Object[]{r.getBigDecimal(1), r.getString(2)}, target, uid)
+                    .orElseThrow(() -> new SQLException("Target tidak ditemukan."));
+            BigDecimal targetNominal = (BigDecimal) info[0];
+            String status = (String) info[1];
+            BigDecimal terkumpul = queryOne(c,
+                    "SELECT COALESCE(SUM(nominal),0) FROM kontribusi_tabungan WHERE id_target=?",
+                    r -> r.getBigDecimal(1), target).orElse(BigDecimal.ZERO);
+
+            if ("TERCAPAI".equalsIgnoreCase(status) || terkumpul.compareTo(targetNominal) >= 0) {
+                throw new SQLException("Target tabungan sudah tercapai dan tidak boleh diisi setoran lagi.");
+            }
+            if ("DIBATALKAN".equalsIgnoreCase(status)) {
+                throw new SQLException("Target tabungan sudah dibatalkan.");
+            }
+
             executeUpdate(c, "INSERT INTO kontribusi_tabungan(id_target,nominal,keterangan) VALUES(?,?,?)",
                     target, nominal, ket);
             String updateStatus = """

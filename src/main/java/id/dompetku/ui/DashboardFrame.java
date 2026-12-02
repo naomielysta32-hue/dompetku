@@ -9,9 +9,12 @@ import id.dompetku.model.*;
 import javax.swing.*;
 import javax.swing.border.EmptyBorder;
 import javax.swing.filechooser.FileNameExtensionFilter;
+import javax.swing.plaf.basic.BasicButtonUI;
 import javax.swing.table.DefaultTableModel;
 import java.awt.*;
 import java.awt.Font;
+import java.awt.event.KeyEvent;
+import java.awt.geom.RoundRectangle2D;
 import java.io.File;
 import java.io.FileOutputStream;
 import java.math.BigDecimal;
@@ -54,6 +57,8 @@ public class DashboardFrame extends JFrame {
     private final JTable tblRincian = new JTable();
     private final CardLayout cards = new CardLayout();
     private final JPanel content = new JPanel(cards);
+    private final JPanel notifPanel = new JPanel();
+    private final Set<String> dismissedNotifications = new HashSet<>();
     private final Sidebar sidebar;
     private final ProfilePanel profilePanel;
 
@@ -116,7 +121,9 @@ public class DashboardFrame extends JFrame {
         JPanel headerAndNotif = new JPanel(new BorderLayout(0, 8));
         headerAndNotif.setOpaque(false);
         headerAndNotif.add(Theme.heading("Ringkasan Keuangan Bulanan"), BorderLayout.NORTH);
-        headerAndNotif.add(createNotificationPanel(), BorderLayout.CENTER);
+        notifPanel.setLayout(new BoxLayout(notifPanel, BoxLayout.Y_AXIS));
+        notifPanel.setOpaque(false);
+        headerAndNotif.add(notifPanel, BorderLayout.CENTER);
 
         JPanel cardsGrid = new JPanel(new GridLayout(1, 4, 14, 0));
         cardsGrid.setOpaque(false);
@@ -166,50 +173,98 @@ public class DashboardFrame extends JFrame {
         return p;
     }
 
-    private JPanel createNotificationPanel() {
-        JPanel notifPanel = new JPanel();
-        notifPanel.setLayout(new BoxLayout(notifPanel, BoxLayout.Y_AXIS));
-        notifPanel.setOpaque(false);
+    private void refreshNotifications() {
+        notifPanel.removeAll();
         try {
             LocalDate today = LocalDate.now();
             for (String[] u : dao.utang(user.getIdPengguna())) {
                 if (!"LUNAS".equalsIgnoreCase(u[6]) && u[5] != null) {
                     long days = ChronoUnit.DAYS.between(today, LocalDate.parse(u[5]));
                     String pihak = ("PIUTANG".equalsIgnoreCase(u[1]) ? "Piutang dari " : "Utang kepada ") + u[2];
-                    if (days < 0) notifPanel.add(createAlertBox("⚠️ PERINGATAN: " + pihak + " telah LEWAT JATUH TEMPO (" + u[5] + ")!", Theme.EXPENSE));
-                    else if (days == 0) notifPanel.add(createAlertBox("🔔 PERINGATAN: " + pihak + " jatuh tempo HARI INI (" + u[5] + ").", Theme.GOLD));
-                    else if (days <= 3) notifPanel.add(createAlertBox("🔔 PERINGATAN: " + pihak + " akan jatuh tempo dalam " + days + " hari (" + u[5] + ").", Theme.GOLD));
+                    if (days < 0) addAlertIfVisible("utang:" + u[0] + ":lewat",
+                            "⚠️ PERINGATAN: " + pihak + " telah LEWAT JATUH TEMPO (" + u[5] + ")!", Theme.EXPENSE, "utang");
+                    else if (days == 0) addAlertIfVisible("utang:" + u[0] + ":hari_ini",
+                            "🔔 PERINGATAN: " + pihak + " jatuh tempo HARI INI (" + u[5] + ").", Theme.GOLD, "utang");
+                    else if (days <= 3) addAlertIfVisible("utang:" + u[0] + ":segera:" + days,
+                            "🔔 PERINGATAN: " + pihak + " akan jatuh tempo dalam " + days + " hari (" + u[5] + ").", Theme.GOLD, "utang");
                 }
             }
             for (String[] a : dao.anggaran(user.getIdPengguna())) {
+                LocalDate mulai = LocalDate.parse(a[2]), selesai = LocalDate.parse(a[3]);
+                if (today.isBefore(mulai) || today.isAfter(selesai)) continue;
                 BigDecimal limit = new BigDecimal(a[4]), used = new BigDecimal(a[5]);
                 if (limit.signum() > 0) {
                     BigDecimal pct = used.multiply(new BigDecimal("100")).divide(limit, 0, RoundingMode.HALF_UP);
                     if (used.compareTo(limit) > 0) {
-                        notifPanel.add(createAlertBox("🚨 ANGGARAN TERLAMPAUI: Kategori '" + a[1] + "' melebihi batas sebesar "
-                                + money(used.subtract(limit)) + " (" + pct + "% dari batas anggaran)!", Theme.EXPENSE));
+                        addAlertIfVisible("anggaran:" + a[0] + ":lebih",
+                                "🚨 ANGGARAN TERLAMPAUI: Kategori '" + a[1] + "' melebihi batas sebesar "
+                                + money(used.subtract(limit)) + " (" + pct + "% dari batas anggaran)!", Theme.EXPENSE, "anggaran");
                     } else if (pct.compareTo(new BigDecimal("100")) >= 0) {
-                        notifPanel.add(createAlertBox("🚨 ANGGARAN HABIS: Kategori '" + a[1] + "' telah mencapai " + pct + "% dari batas anggaran!", Theme.EXPENSE));
+                        addAlertIfVisible("anggaran:" + a[0] + ":habis",
+                                "🚨 ANGGARAN HABIS: Kategori '" + a[1] + "' telah mencapai " + pct + "% dari batas anggaran!", Theme.EXPENSE, "anggaran");
                     } else if (pct.compareTo(new BigDecimal("80")) >= 0) {
-                        notifPanel.add(createAlertBox("⚠️ PERINGATAN ANGGARAN: Kategori '" + a[1] + "' sudah terpakai " + pct + "%!", Theme.GOLD));
+                        addAlertIfVisible("anggaran:" + a[0] + ":peringatan",
+                                "⚠️ PERINGATAN ANGGARAN: Kategori '" + a[1] + "' sudah terpakai " + pct + "%!", Theme.GOLD, "anggaran");
                     }
                 }
             }
         } catch (Exception ignored) {}
-        return notifPanel;
+        notifPanel.revalidate();
+        notifPanel.repaint();
     }
 
-    private JPanel createAlertBox(String message, Color color) {
+    private void addAlertIfVisible(String notifKey, String message, Color color, String targetPage) {
+        if (!dismissedNotifications.contains(notifKey)) {
+            notifPanel.add(createAlertBox(notifKey, message, color, targetPage));
+        }
+    }
+
+    private JPanel createAlertBox(String notifKey, String message, Color color, String targetPage) {
         boolean warning = color == Theme.GOLD;
-        JPanel box = Theme.borderedCard(warning ? new Color(0xFF, 0xF4, 0xD6) : new Color(255, 240, 240), color, 8, 12);
-        box.setLayout(new BorderLayout());
+        Color baseBg = warning ? new Color(0xFF, 0xF4, 0xD6) : new Color(255, 240, 240);
+        Color hoverBg = warning ? new Color(0xFE, 0xEA, 0xB8) : new Color(252, 224, 224);
+        Color fg = warning ? new Color(0x7A, 0x56, 0x00) : color;
+
+        JPanel box = Theme.borderedCard(baseBg, color, 8, 12);
+        box.setLayout(new BorderLayout(12, 0));
         box.setMaximumSize(new Dimension(Integer.MAX_VALUE, 40));
-        box.add(Theme.label(message, Font.BOLD, 12, warning ? new Color(0x7A, 0x56, 0x00) : color), BorderLayout.CENTER);
+        box.setCursor(Cursor.getPredefinedCursor(Cursor.HAND_CURSOR));
+        box.setToolTipText("Klik untuk membuka menu " + ("anggaran".equals(targetPage) ? "Anggaran" : "Utang-Piutang"));
+        box.add(Theme.label(message, Font.BOLD, 12, fg), BorderLayout.CENTER);
+        box.add(Theme.label("Lihat →", Font.BOLD, 11, fg), BorderLayout.EAST);
 
         JPanel wrapper = new JPanel(new BorderLayout());
         wrapper.setOpaque(false);
         wrapper.setBorder(new EmptyBorder(0, 0, 6, 0));
         wrapper.add(box, BorderLayout.CENTER);
+
+        box.addMouseListener(new java.awt.event.MouseAdapter() {
+            @Override
+            public void mouseEntered(java.awt.event.MouseEvent e) {
+                box.setBackground(hoverBg);
+            }
+
+            @Override
+            public void mouseExited(java.awt.event.MouseEvent e) {
+                box.setBackground(baseBg);
+            }
+
+            @Override
+            public void mouseReleased(java.awt.event.MouseEvent e) {
+                if (!SwingUtilities.isLeftMouseButton(e)) return;
+                if (!box.contains(e.getPoint())) return;
+                dismissedNotifications.add(notifKey);
+                notifPanel.remove(wrapper);
+                notifPanel.revalidate();
+                notifPanel.repaint();
+                Container parent = notifPanel.getParent();
+                if (parent != null) {
+                    parent.revalidate();
+                    parent.repaint();
+                }
+                navigate(targetPage);
+            }
+        });
         return wrapper;
     }
 
@@ -235,6 +290,7 @@ public class DashboardFrame extends JFrame {
     }
 
     private void loadSummary() {
+        refreshNotifications();
         try {
             DefaultTableModel rincian = model("Nama Dompet", "Jenis", "Saldo");
             BigDecimal total = BigDecimal.ZERO;
@@ -419,35 +475,65 @@ public class DashboardFrame extends JFrame {
         JTable table = new JTable();
         Theme.styleTable(table);
 
-        JTextField search = new JTextField(12);
+        JTextField search = Theme.searchField("Cari keterangan, dompet, kategori...");
         JComboBox<String> jenisFilter = new JComboBox<>(new String[]{"Semua Jenis", "Pemasukan", "Pengeluaran"});
-        JButton find = Theme.button("Cari"), add = Theme.button("+ Catat Transaksi"), cat = Theme.buttonDark("+ Kelola Kategori");
+        Theme.styleCombo(jenisFilter);
+        jenisFilter.setPreferredSize(new Dimension(165, 38));
 
-        JPanel searchBar = new JPanel(new FlowLayout(FlowLayout.LEFT, 8, 0));
-        searchBar.setOpaque(false);
-        searchBar.add(new JLabel("Pencarian:"));
-        searchBar.add(search); searchBar.add(jenisFilter); searchBar.add(find);
+        JButton find = Theme.button("Cari"),
+                reset = Theme.buttonGhost("Reset"),
+                receipt = Theme.buttonDark("Lihat Bukti"),
+                add = Theme.button("+ Catat Transaksi"),
+                cat = Theme.buttonGhost("Kelola Kategori");
+        receipt.setEnabled(false);
 
-        JPanel actionBar = new JPanel(new BorderLayout());
-        actionBar.setOpaque(false);
-        actionBar.setBorder(new EmptyBorder(0, 0, 10, 0));
-        actionBar.add(searchBar, BorderLayout.WEST);
-        actionBar.add(Theme.buttonRow(cat, add), BorderLayout.EAST);
+        JPanel filterCard = Theme.borderedCard(Theme.WHITE, Theme.BORDER, 10, 14);
+        filterCard.setLayout(new GridBagLayout());
+        GridBagConstraints gc = new GridBagConstraints();
+        gc.gridy = 0; gc.insets = new Insets(0, 0, 0, 8); gc.fill = GridBagConstraints.HORIZONTAL;
+        gc.gridx = 0; gc.weightx = 1;
+        filterCard.add(search, gc);
+        gc.gridx = 1; gc.weightx = 0; gc.fill = GridBagConstraints.NONE;
+        filterCard.add(jenisFilter, gc);
+        gc.gridx = 2;
+        filterCard.add(find, gc);
+        gc.gridx = 3;
+        filterCard.add(reset, gc);
+        gc.gridx = 4; gc.insets = new Insets(0, 8, 0, 0);
+        filterCard.add(receipt, gc);
 
         final boolean[] resetting = {false};
         Runnable cari = () -> loadTransactions(table, search.getText(), jenisFilterKeDb(jenisFilter));
         find.addActionListener(e -> cari.run());
         search.addActionListener(e -> cari.run());
         jenisFilter.addActionListener(e -> { if (!resetting[0]) cari.run(); });
+        reset.addActionListener(e -> {
+            resetting[0] = true;
+            search.setText("");
+            jenisFilter.setSelectedIndex(0);
+            resetting[0] = false;
+            loadTransactions(table, "", null);
+        });
+        receipt.addActionListener(e -> showSelectedReceipt(table));
         add.addActionListener(e -> addTransaction());
-        cat.addActionListener(e -> addCategory());
+        cat.addActionListener(e -> manageCategories());
+        table.getSelectionModel().addListSelectionListener(e -> receipt.setEnabled(table.getSelectedRow() >= 0));
+        Theme.onDoubleClick(table, () -> showSelectedReceipt(table));
+
+        JLabel hint = Theme.label("Tip: Pilih baris transaksi lalu klik \"Lihat Bukti\" atau klik ganda untuk membuka struk transaksi.",
+                Font.PLAIN, 12, Theme.HINT);
+
+        JPanel topControls = new JPanel(new BorderLayout(0, 8));
+        topControls.setOpaque(false);
+        topControls.add(filterCard, BorderLayout.CENTER);
+        topControls.add(hint, BorderLayout.SOUTH);
 
         JPanel centerPanel = new JPanel(new BorderLayout(0, 10));
         centerPanel.setOpaque(false);
-        centerPanel.add(actionBar, BorderLayout.NORTH);
+        centerPanel.add(topControls, BorderLayout.NORTH);
         centerPanel.add(Theme.tableScroll(table), BorderLayout.CENTER);
 
-        p.add(Theme.heading("Riwayat Transaksi Keuangan"), BorderLayout.NORTH);
+        p.add(Theme.pageHeader("Riwayat Transaksi Keuangan", Theme.buttonRow(cat, add)), BorderLayout.NORTH);
         p.add(centerPanel, BorderLayout.CENTER);
 
         loadTransactions(table, "", null);
@@ -516,26 +602,212 @@ public class DashboardFrame extends JFrame {
             Transaksi tr = "PEMASUKAN".equals(type.getSelectedItem())
                     ? new Pemasukan(wid, kid, amount(nominal.getText()), parsedDate, ket.getText())
                     : new Pengeluaran(wid, kid, amount(nominal.getText()), parsedDate, ket.getText());
-            dao.tambahTransaksi(user.getIdPengguna(), tr);
+            long newId = dao.tambahTransaksi(user.getIdPengguna(), tr);
             refreshAll();
+            dao.transaksiById(user.getIdPengguna(), newId)
+                    .ifPresent(row -> tampilkanBuktiTransaksi(row, true));
         } catch (Exception e) {
             error(e);
         }
     }
 
-    private void addCategory() {
-        JTextField n = new JTextField();
-        Theme.filterNoDigits(n);
-        JComboBox<String> t = new JComboBox<>(new String[]{"PEMASUKAN", "PENGELUARAN"});
-        if (Dialogs.showConfirmDialog(this, new Object[]{"Nama Kategori:", n, "Jenis Transaksi:", t},
-                "Tambah Kategori Baru", JOptionPane.OK_CANCEL_OPTION) != JOptionPane.OK_OPTION) return;
+    private void showSelectedReceipt(JTable table) {
+        Long id = selectedId(table);
+        if (id == null) { info("Pilih transaksi yang ingin dilihat buktinya terlebih dahulu."); return; }
         try {
-            if (n.getText().trim().matches(".*\\d.*")) throw new IllegalArgumentException("Nama kategori tidak boleh mengandung angka.");
-            dao.tambahKategori(user.getIdPengguna(), n.getText(), (String) t.getSelectedItem());
-            info("Kategori berhasil ditambahkan.");
+            dao.transaksiById(user.getIdPengguna(), id)
+                    .ifPresentOrElse(row -> tampilkanBuktiTransaksi(row, false),
+                            () -> info("Data transaksi tidak ditemukan."));
         } catch (Exception e) {
             error(e);
         }
+    }
+
+    private void tampilkanBuktiTransaksi(KeuanganDAO.TransaksiRow row, boolean baruDibuat) {
+        String ket = (row.keterangan() == null || row.keterangan().isBlank()) ? "-" : row.keterangan().trim();
+        String waktu = row.tanggal().format(DateTimeFormatter.ofPattern("dd MMMM yyyy, HH:mm:ss", Locale.forLanguageTag("id-ID")));
+        String bukti = """
+                ============================================
+                          BUKTI TRANSAKSI DOMPETKU
+                ============================================
+                No. Referensi : TRX-%06d
+                Tanggal/Waktu : %s
+                Jenis         : %s
+                Dompet        : %s
+                Kategori      : %s
+                Nominal       : %s
+                Keterangan    : %s
+                --------------------------------------------
+                Status        : BERHASIL & TERCATAT
+                ============================================""".formatted(
+                row.id(), waktu, row.jenis(), row.dompet(), row.kategori(), money(row.nominal()), ket);
+        JTextArea areaBukti = new JTextArea(bukti);
+        areaBukti.setEditable(false);
+        areaBukti.setLineWrap(true);
+        areaBukti.setWrapStyleWord(true);
+        areaBukti.setFont(new Font("Monospaced", Font.PLAIN, 13));
+        JScrollPane sp = new JScrollPane(areaBukti);
+        sp.setPreferredSize(new Dimension(460, 275));
+        Dialogs.showConfirmDialog(this, sp,
+                baruDibuat ? "Transaksi Berhasil • Bukti Transaksi" : "Struk Bukti Transaksi",
+                JOptionPane.OK_OPTION, JOptionPane.INFORMATION_MESSAGE);
+    }
+
+    private void manageCategories() {
+        JDialog dialog = new JDialog(this, "Kelola Kategori Transaksi", Dialog.ModalityType.APPLICATION_MODAL);
+        dialog.setSize(680, 560);
+        dialog.setMinimumSize(new Dimension(560, 460));
+        dialog.setLocationRelativeTo(this);
+
+        JPanel root = new JPanel(new BorderLayout(0, 12));
+        root.setBackground(Theme.BG);
+        root.setBorder(new EmptyBorder(18, 20, 18, 20));
+
+        JPanel head = new JPanel();
+        head.setOpaque(false);
+        head.setLayout(new BoxLayout(head, BoxLayout.Y_AXIS));
+        head.add(Theme.label("Kelola Kategori Transaksi", Font.BOLD, 20, Theme.CHARCOAL));
+        head.add(Box.createVerticalStrut(3));
+        head.add(Theme.label("Lihat daftar kategori yang tersedia atau buat kategori baru (nama kategori tidak boleh sama).",
+                Font.PLAIN, 12, Theme.HINT));
+
+        // Form tambah kategori baru
+        JPanel formCard = Theme.borderedCard(Theme.WHITE, Theme.BORDER, 12, 14);
+        formCard.setLayout(new GridBagLayout());
+        JTextField namaField = new JTextField();
+        Theme.styleInput(namaField);
+        Theme.filterNoDigits(namaField);
+        namaField.setPreferredSize(new Dimension(220, 38));
+
+        JComboBox<String> jenisField = new JComboBox<>(new String[]{"PEMASUKAN", "PENGELUARAN"});
+        Theme.styleCombo(jenisField);
+        jenisField.setPreferredSize(new Dimension(160, 38));
+
+        JButton btnTambah = Theme.button("+ Tambah");
+
+        GridBagConstraints fc = new GridBagConstraints();
+        fc.gridy = 0; fc.anchor = GridBagConstraints.WEST; fc.insets = new Insets(0, 0, 4, 10);
+        fc.gridx = 0; formCard.add(Theme.label("Nama Kategori Baru", 12, true), fc);
+        fc.gridx = 1; formCard.add(Theme.label("Jenis Transaksi", 12, true), fc);
+
+        fc.gridy = 1; fc.insets = new Insets(0, 0, 0, 10);
+        fc.gridx = 0; fc.weightx = 1; fc.fill = GridBagConstraints.HORIZONTAL;
+        formCard.add(namaField, fc);
+        fc.gridx = 1; fc.weightx = 0; fc.fill = GridBagConstraints.NONE;
+        formCard.add(jenisField, fc);
+        fc.gridx = 2; fc.insets = new Insets(0, 0, 0, 0);
+        formCard.add(btnTambah, fc);
+
+        // Tabel daftar kategori
+        JTable tblKat = new JTable();
+        Theme.styleTable(tblKat);
+
+        JComboBox<String> filterJenis = new JComboBox<>(new String[]{"Semua Jenis", "PEMASUKAN", "PENGELUARAN"});
+        Theme.styleCombo(filterJenis);
+        filterJenis.setPreferredSize(new Dimension(160, 36));
+
+        JButton btnHapus = Theme.buttonDanger("Hapus Terpilih");
+        btnHapus.setEnabled(false);
+
+        JPanel listTop = new JPanel(new BorderLayout(10, 0));
+        listTop.setOpaque(false);
+        JPanel filterWrap = new JPanel(new FlowLayout(FlowLayout.LEFT, 8, 0));
+        filterWrap.setOpaque(false);
+        filterWrap.add(Theme.label("Daftar Kategori:", 13, true));
+        filterWrap.add(filterJenis);
+        listTop.add(filterWrap, BorderLayout.WEST);
+        listTop.add(btnHapus, BorderLayout.EAST);
+
+        Runnable reloadTable = () -> {
+            try {
+                String f = filterJenis.getSelectedIndex() == 0 ? null : (String) filterJenis.getSelectedItem();
+                DefaultTableModel m = model("ID", "Nama Kategori", "Jenis", "Sumber");
+                for (var k : dao.semuaKategori(user.getIdPengguna(), f)) {
+                    m.addRow(new Object[]{k.id(), k.nama(), k.jenis(), k.bawaan() ? "Bawaan" : "Pribadi"});
+                }
+                tblKat.setModel(m);
+                hideIdColumn(tblKat);
+                setColumnWidths(tblKat, 240, 150, 110);
+                btnHapus.setEnabled(false);
+            } catch (Exception ex) {
+                error(ex);
+            }
+        };
+
+        tblKat.getSelectionModel().addListSelectionListener(e -> {
+            int row = tblKat.getSelectedRow();
+            if (row < 0) { btnHapus.setEnabled(false); return; }
+            int modelRow = tblKat.convertRowIndexToModel(row);
+            String sumber = String.valueOf(tblKat.getModel().getValueAt(modelRow, 3));
+            btnHapus.setEnabled("Pribadi".equals(sumber));
+        });
+
+        Runnable doAdd = () -> {
+            try {
+                String raw = namaField.getText().trim();
+                if (raw.isEmpty()) throw new IllegalArgumentException("Nama kategori wajib diisi.");
+                if (raw.matches(".*\\d.*")) throw new IllegalArgumentException("Nama kategori tidak boleh mengandung angka.");
+                dao.tambahKategori(user.getIdPengguna(), raw, (String) jenisField.getSelectedItem());
+                namaField.setText("");
+                reloadTable.run();
+                Dialogs.showMessageDialog(dialog, "Kategori \"" + raw + "\" berhasil ditambahkan.",
+                        "Berhasil", JOptionPane.INFORMATION_MESSAGE);
+            } catch (Exception ex) {
+                Dialogs.showMessageDialog(dialog, ex.getMessage() == null ? ex.toString() : ex.getMessage(),
+                        "Tidak Dapat Menambahkan", JOptionPane.WARNING_MESSAGE);
+            }
+        };
+
+        btnTambah.addActionListener(e -> doAdd.run());
+        namaField.addActionListener(e -> doAdd.run());
+        filterJenis.addActionListener(e -> reloadTable.run());
+
+        btnHapus.addActionListener(e -> {
+            Long id = selectedId(tblKat);
+            if (id == null) return;
+            int row = tblKat.getSelectedRow();
+            String namaKat = String.valueOf(tblKat.getModel().getValueAt(tblKat.convertRowIndexToModel(row), 1));
+            Object[] opts = {"Hapus", "Batal"};
+            int ch = Dialogs.showOptionDialog(dialog,
+                    "Hapus kategori pribadi \"" + namaKat + "\"?",
+                    "Hapus Kategori", JOptionPane.DEFAULT_OPTION, JOptionPane.WARNING_MESSAGE, null, opts, opts[1]);
+            if (ch != 0) return;
+            try {
+                dao.hapusKategori(user.getIdPengguna(), id);
+                reloadTable.run();
+                refreshAll();
+            } catch (Exception ex) {
+                Dialogs.showMessageDialog(dialog, ex.getMessage() == null ? ex.toString() : ex.getMessage(),
+                        "Kesalahan", JOptionPane.ERROR_MESSAGE);
+            }
+        });
+
+        JPanel listCard = Theme.borderedCard(Theme.WHITE, Theme.BORDER, 12, 14);
+        listCard.setLayout(new BorderLayout(0, 10));
+        listCard.add(listTop, BorderLayout.NORTH);
+        listCard.add(Theme.tableScroll(tblKat), BorderLayout.CENTER);
+
+        JButton btnTutup = Theme.buttonDark("Tutup");
+        btnTutup.addActionListener(e -> dialog.dispose());
+        JPanel footer = new JPanel(new FlowLayout(FlowLayout.RIGHT, 0, 0));
+        footer.setOpaque(false);
+        footer.add(btnTutup);
+
+        JPanel body = new JPanel(new BorderLayout(0, 12));
+        body.setOpaque(false);
+        body.add(formCard, BorderLayout.NORTH);
+        body.add(listCard, BorderLayout.CENTER);
+
+        root.add(head, BorderLayout.NORTH);
+        root.add(body, BorderLayout.CENTER);
+        root.add(footer, BorderLayout.SOUTH);
+
+        dialog.setContentPane(root);
+        dialog.getRootPane().registerKeyboardAction(e -> dialog.dispose(),
+                KeyStroke.getKeyStroke(KeyEvent.VK_ESCAPE, 0), JComponent.WHEN_IN_FOCUSED_WINDOW);
+        reloadTable.run();
+        Theme.onWindowOpened(dialog, namaField::requestFocusInWindow);
+        dialog.setVisible(true);
     }
 
     private void transfer() {
@@ -575,7 +847,7 @@ public class DashboardFrame extends JFrame {
             JTextArea areaBukti = new JTextArea(bukti);
             areaBukti.setEditable(false);
             areaBukti.setFont(new Font("Monospaced", Font.PLAIN, 13));
-            Dialogs.showConfirmDialog(this, new JScrollPane(areaBukti), "Transfer Berhasil - Cetak Bukti",
+            Dialogs.showConfirmDialog(this, new JScrollPane(areaBukti), "Transfer Berhasil",
                     JOptionPane.OK_OPTION, JOptionPane.INFORMATION_MESSAGE);
             refreshAll();
         } catch (Exception e) {
@@ -592,7 +864,12 @@ public class DashboardFrame extends JFrame {
 
         JButton add = Theme.button("+ Set Anggaran");
         add.setPreferredSize(new Dimension(150, 40));
+        JButton delete = Theme.buttonDanger("Hapus Anggaran");
+        delete.setEnabled(false);
+
         add.addActionListener(e -> addBudget());
+        delete.addActionListener(e -> deleteBudget(table));
+        table.getSelectionModel().addListSelectionListener(e -> delete.setEnabled(table.getSelectedRow() >= 0));
 
         JPanel titlePanel = new JPanel();
         titlePanel.setOpaque(false);
@@ -606,12 +883,12 @@ public class DashboardFrame extends JFrame {
         JPanel header = new JPanel(new BorderLayout(10, 8));
         header.setOpaque(false);
         header.add(titlePanel, BorderLayout.CENTER);
-        header.add(Theme.buttonRow(add), BorderLayout.EAST);
+        header.add(Theme.buttonRow(delete, add), BorderLayout.EAST);
 
         JPanel infoBox = Theme.borderedCard(new Color(255, 248, 225), new Color(235, 210, 145), 12, 15);
         infoBox.setLayout(new BorderLayout(10, 0));
         infoBox.add(Theme.label("ⓘ", Font.BOLD, 20, new Color(150, 105, 20)), BorderLayout.WEST);
-        infoBox.add(Theme.label("<html><b>Informasi Anggaran</b><br>Hijau menunjukkan anggaran masih tersedia. Kuning menandakan penggunaan sudah mencapai 80%. Merah menunjukkan anggaran telah habis atau terlampaui.</html>",
+        infoBox.add(Theme.label("<html><b>Informasi Anggaran</b><br>Transaksi pengeluaran yang melebihi batas anggaran aktif akan otomatis ditolak. Anggaran yang telah melewati tanggal selesai otomatis ditandai <b>Kadaluarsa (Nonaktif)</b> dan dapat dihapus bila tidak diperlukan.</html>",
                 Font.PLAIN, 12, new Color(105, 78, 25)), BorderLayout.CENTER);
 
         JPanel tableCard = Theme.borderedCard(Theme.WHITE, Theme.BORDER, 8, 8);
@@ -649,15 +926,19 @@ public class DashboardFrame extends JFrame {
 
     private void loadBudgets(JTable table) {
         try {
-            DefaultTableModel m = model("ID", "Kategori", "Mulai", "Selesai", "Batas Anggaran", "Terpakai", "Penggunaan");
+            LocalDate today = LocalDate.now();
+            DefaultTableModel m = model("ID", "Kategori", "Mulai", "Selesai", "Batas Anggaran", "Terpakai", "Penggunaan", "Status");
             for (String[] r : dao.anggaran(user.getIdPengguna())) {
                 BigDecimal limit = new BigDecimal(r[4]), used = new BigDecimal(r[5]);
+                LocalDate mulai = LocalDate.parse(r[2]), selesai = LocalDate.parse(r[3]);
+                String status = today.isAfter(selesai) ? "Kadaluarsa (Nonaktif)"
+                        : today.isBefore(mulai) ? "Terjadwal" : "Aktif";
                 m.addRow(new Object[]{r[0], r[1], formatTanggalIndonesia(r[2]), formatTanggalIndonesia(r[3]),
-                        money(limit), money(used), teksPenggunaan(limit, used)});
+                        money(limit), money(used), teksPenggunaan(limit, used), status});
             }
             table.setModel(m);
             hideIdColumn(table);
-            setColumnWidths(table, 120, 105, 105, 130, 130, 250);
+            setColumnWidths(table, 115, 115, 115, 125, 125, 210, 150);
         } catch (Exception e) {
             error(e);
         }
@@ -679,6 +960,29 @@ public class DashboardFrame extends JFrame {
             var selected = (KeuanganDAO.KategoriRow) c.getSelectedItem();
             if (selected == null) { info("Pilih kategori pengeluaran terlebih dahulu."); return; }
             dao.tambahAnggaran(user.getIdPengguna(), selected.id(), ambilTanggal(mulai), ambilTanggal(akhir), amount(batas.getText()));
+            refreshAll();
+        } catch (Exception e) {
+            error(e);
+        }
+    }
+
+    private void deleteBudget(JTable table) {
+        Long id = selectedId(table);
+        if (id == null) { info("Pilih anggaran yang ingin dihapus terlebih dahulu."); return; }
+        int row = table.getSelectedRow();
+        int modelRow = table.convertRowIndexToModel(row);
+        String kategori = String.valueOf(table.getModel().getValueAt(modelRow, 1));
+        String mulai = String.valueOf(table.getModel().getValueAt(modelRow, 2));
+        String selesai = String.valueOf(table.getModel().getValueAt(modelRow, 3));
+
+        Object[] options = {"Hapus", "Batal"};
+        int choice = Dialogs.showOptionDialog(this,
+                "Hapus anggaran kategori \"" + kategori + "\" (" + mulai + " s.d. " + selesai + ")?",
+                "Hapus Anggaran", JOptionPane.DEFAULT_OPTION, JOptionPane.WARNING_MESSAGE, null, options, options[1]);
+        if (choice != 0) return;
+
+        try {
+            dao.hapusAnggaran(user.getIdPengguna(), id);
             refreshAll();
         } catch (Exception e) {
             error(e);
@@ -731,7 +1035,7 @@ public class DashboardFrame extends JFrame {
                 empty.setLayout(new BoxLayout(empty, BoxLayout.Y_AXIS));
                 empty.setAlignmentX(Component.LEFT_ALIGNMENT);
 
-                JLabel icon = Theme.label("✦", Font.BOLD, 38, Theme.GOLD);
+                JLabel icon = Theme.label("", Font.BOLD, 38, Theme.GOLD);
                 JLabel title = Theme.label("Belum Ada Impian", 19, true);
                 JLabel desc = Theme.label("Mulai buat target tabungan pertamamu dan wujudkan impianmu.", Font.PLAIN, 13, Theme.HINT);
                 for (JComponent c : new JComponent[]{icon, title, desc}) c.setAlignmentX(Component.CENTER_ALIGNMENT);
@@ -772,7 +1076,7 @@ public class DashboardFrame extends JFrame {
         JPanel namePanel = new JPanel();
         namePanel.setOpaque(false);
         namePanel.setLayout(new BoxLayout(namePanel, BoxLayout.Y_AXIS));
-        namePanel.add(Theme.label("✦  " + r[1], Font.BOLD, 18, Theme.CHARCOAL));
+        namePanel.add(Theme.label("" + r[1], Font.BOLD, 18, Theme.CHARCOAL));
         namePanel.add(Box.createVerticalStrut(5));
         namePanel.add(Theme.label(tercapai ? "✓ TARGET TERCAPAI" : "● SEDANG BERJALAN", Font.BOLD, 10, tercapai ? Theme.INCOME : Theme.GOLD));
 
@@ -816,7 +1120,7 @@ public class DashboardFrame extends JFrame {
         recommendation.setBackground(new Color(248, 243, 225));
         recommendation.setBorder(new EmptyBorder(10, 12, 10, 12));
         recommendation.setLayout(new BoxLayout(recommendation, BoxLayout.Y_AXIS));
-        recommendation.add(Theme.label("✦  REKOMENDASI MENABUNG", Font.BOLD, 10, Theme.GOLD));
+        recommendation.add(Theme.label("  REKOMENDASI MENABUNG", Font.BOLD, 10, Theme.GOLD));
         recommendation.add(Box.createVerticalStrut(5));
         recommendation.add(Theme.label(tercapai ? "Impianmu sudah terwujud!" : rekomendasi, Font.BOLD, 13, Theme.CHARCOAL));
 
@@ -901,13 +1205,31 @@ public class DashboardFrame extends JFrame {
             var targets = dao.target(user.getIdPengguna());
             if (targets.isEmpty()) { info("Buat target tabungan terlebih dahulu."); return; }
 
-            JComboBox<String> c = combo(targets.stream().map(r -> r[1] + " (" + r[4] + ")").toList());
+            var activeTargets = targets.stream().filter(r -> {
+                BigDecimal targetNom = new BigDecimal(r[2]);
+                BigDecimal terkumpul = new BigDecimal(r[3]);
+                return !"TERCAPAI".equalsIgnoreCase(r[4])
+                        && !"DIBATALKAN".equalsIgnoreCase(r[4])
+                        && terkumpul.compareTo(targetNom) < 0;
+            }).toList();
+
+            if (activeTargets.isEmpty()) {
+                Dialogs.showMessageDialog(this,
+                        "Semua target tabungan sudah tercapai! Tidak dapat mengisi setoran lagi untuk target yang sudah tercapai.",
+                        "Target Tercapai", JOptionPane.WARNING_MESSAGE);
+                return;
+            }
+
+            JComboBox<String> c = combo(activeTargets.stream().map(r -> {
+                BigDecimal sisa = new BigDecimal(r[2]).subtract(new BigDecimal(r[3])).max(BigDecimal.ZERO);
+                return r[1] + " (Sisa " + money(sisa) + ")";
+            }).toList());
             JTextField n = Theme.rupiahField(null), k = new JTextField();
 
             if (Dialogs.showConfirmDialog(this, new Object[]{"Target Impian:", c, "Nominal Setoran (Rp):", n, "Keterangan/Sumber Dana:", k},
                     "Tambah Setoran Tabungan", JOptionPane.OK_CANCEL_OPTION) != JOptionPane.OK_OPTION) return;
             if (c.getSelectedIndex() < 0) { info("Pilih target tabungan terlebih dahulu."); return; }
-            dao.kontribusi(user.getIdPengguna(), Long.parseLong(targets.get(c.getSelectedIndex())[0]), amount(n.getText()), k.getText());
+            dao.kontribusi(user.getIdPengguna(), Long.parseLong(activeTargets.get(c.getSelectedIndex())[0]), amount(n.getText()), k.getText());
             refreshAll();
         } catch (Exception e) {
             error(e);
@@ -992,8 +1314,8 @@ public class DashboardFrame extends JFrame {
     private JPanel reports() {
         JPanel p = Theme.page();
         JDateChooser start = buatDateChooser(YearMonth.now().atDay(1)), end = buatDateChooser(YearMonth.now().atEndOfMonth());
-        start.setPreferredSize(new Dimension(150, 34));
-        end.setPreferredSize(new Dimension(150, 34));
+        start.setPreferredSize(new Dimension(215, 38));
+        end.setPreferredSize(new Dimension(215, 38));
 
         JTextArea out = new JTextArea(18, 60);
         out.setEditable(false);
@@ -1054,7 +1376,7 @@ public class DashboardFrame extends JFrame {
             } catch (Exception ex) { error(ex); }
         });
 
-        JPanel filterBar = new JPanel(new FlowLayout(FlowLayout.LEFT, 12, 0));
+        JPanel filterBar = new JPanel(new FlowLayout(FlowLayout.LEFT, 10, 0));
         filterBar.setOpaque(false);
         filterBar.add(Theme.label("Mulai:", 14, true)); filterBar.add(start);
         filterBar.add(Theme.label("Selesai:", 14, true)); filterBar.add(end);
@@ -1180,25 +1502,78 @@ public class DashboardFrame extends JFrame {
 
     private JDateChooser buatDateChooser(LocalDate initialDate) {
         JDateChooser chooser = new JDateChooser();
+        chooser.putClientProperty("dk.skipStyle", Boolean.TRUE);
+        chooser.putClientProperty("dk.fillWidth", Boolean.TRUE);
+        chooser.setLocale(Locale.forLanguageTag("id-ID"));
         chooser.setDateFormatString("dd MMMM yyyy");
         chooser.setFont(Theme.font(Font.PLAIN, 14));
-        chooser.setPreferredSize(new Dimension(250, 40));
-        chooser.setDate(Date.from((initialDate != null ? initialDate : LocalDate.now()).atStartOfDay(ZoneId.systemDefault()).toInstant()));
-        chooser.setBorder(BorderFactory.createCompoundBorder(
-                BorderFactory.createLineBorder(new Color(210, 220, 212), 1, true), BorderFactory.createEmptyBorder(4, 8, 4, 8)));
+        chooser.setPreferredSize(new Dimension(260, 40));
+        chooser.setMinimumSize(new Dimension(200, 40));
         chooser.setBackground(Color.WHITE);
+        chooser.setOpaque(true);
+        chooser.setDate(Date.from((initialDate != null ? initialDate : LocalDate.now()).atStartOfDay(ZoneId.systemDefault()).toInstant()));
+
+        JComponent editorComp = chooser.getDateEditor().getUiComponent();
+        if (editorComp instanceof JTextField editor) {
+            editor.putClientProperty("dk.styled", Boolean.TRUE);
+            editor.setFont(Theme.font(Font.PLAIN, 14));
+            editor.setForeground(Theme.CHARCOAL);
+            editor.setBackground(Color.WHITE);
+            editor.setCaretColor(Theme.CHARCOAL);
+            editor.setSelectionColor(Theme.SELECTION);
+            editor.setOpaque(true);
+            editor.setBorder(new EmptyBorder(0, 10, 0, 6));
+            editor.addFocusListener(new java.awt.event.FocusAdapter() {
+                @Override public void focusGained(java.awt.event.FocusEvent e) { chooser.repaint(); }
+                @Override public void focusLost(java.awt.event.FocusEvent e) { chooser.repaint(); }
+            });
+            chooser.getDateEditor().addPropertyChangeListener("date", evt -> editor.setForeground(Theme.CHARCOAL));
+            chooser.setBorder(Theme.fieldBorder(chooser, editor, new Insets(2, 2, 2, 2)));
+        } else {
+            chooser.setBorder(Theme.fieldBorder(chooser, chooser, new Insets(2, 2, 2, 2)));
+        }
 
         JButton calBtn = chooser.getCalendarButton();
-        Color normal = new Color(20, 83, 45), hover = new Color(11, 56, 32);
+        Color normal = Theme.CHARCOAL, hover = new Color(0x3D, 0x22, 0x0A);
+        calBtn.setUI(new BasicButtonUI());
         calBtn.setBackground(normal);
-        calBtn.setForeground(Color.WHITE);
+        calBtn.setForeground(Theme.GOLD);
+        calBtn.setOpaque(true);
         calBtn.setFocusPainted(false);
         calBtn.setBorderPainted(false);
+        calBtn.setContentAreaFilled(true);
+        calBtn.setBorder(new EmptyBorder(0, 8, 0, 8));
         calBtn.setCursor(Cursor.getPredefinedCursor(Cursor.HAND_CURSOR));
-        calBtn.setPreferredSize(new Dimension(42, 36));
+        calBtn.setPreferredSize(new Dimension(38, 34));
         calBtn.setToolTipText("Pilih tanggal");
+        calBtn.setIcon(new CalendarVectorIcon());
         Theme.onHover(calBtn, h -> calBtn.setBackground(h ? hover : normal));
         return chooser;
+    }
+
+    private static final class CalendarVectorIcon implements Icon {
+        @Override public int getIconWidth() { return 18; }
+        @Override public int getIconHeight() { return 18; }
+
+        @Override
+        public void paintIcon(Component c, Graphics g0, int x, int y) {
+            Graphics2D g = (Graphics2D) g0.create();
+            g.setRenderingHint(RenderingHints.KEY_ANTIALIASING, RenderingHints.VALUE_ANTIALIAS_ON);
+            g.setRenderingHint(RenderingHints.KEY_STROKE_CONTROL, RenderingHints.VALUE_STROKE_PURE);
+            g.translate(x, y);
+            g.setColor(Theme.GOLD);
+            g.setStroke(new BasicStroke(1.6f, BasicStroke.CAP_ROUND, BasicStroke.JOIN_ROUND));
+            g.draw(new RoundRectangle2D.Float(1.5f, 3.5f, 15, 13, 3, 3));
+            g.drawLine(2, 7, 16, 7);
+            g.drawLine(5, 1, 5, 4);
+            g.drawLine(13, 1, 13, 4);
+            g.fillRect(5, 10, 2, 2);
+            g.fillRect(8, 10, 2, 2);
+            g.fillRect(11, 10, 2, 2);
+            g.fillRect(5, 13, 2, 2);
+            g.fillRect(8, 13, 2, 2);
+            g.dispose();
+        }
     }
 
     private LocalDate ambilTanggal(JDateChooser chooser) {

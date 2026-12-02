@@ -2,36 +2,7 @@
 
 Aplikasi desktop Java Swing dengan PostgreSQL JDBC, Maven, BCrypt, JCalendar, OpenPDF, dan arsitektur paket `config`, `model`, `dao`, `ui`, `util`.
 
-## Struktur Folder
 
-```text
-dompetku/
-├── database/
-│   └── dompetku.sql                 # Skema tabel & data awal PostgreSQL
-├── src/main/java/id/dompetku/
-│   ├── App.java                     # Entry point aplikasi Swing
-│   ├── config/
-│   │   └── DatabaseConnection.java  # Pengelolaan koneksi JDBC PostgreSQL
-│   ├── dao/
-│   │   ├── BaseDAO.java             # Abstraksi helper JDBC & transaksi
-│   │   ├── KeuanganDAO.java         # Akses data dompet, transaksi, anggaran, target, utang, laporan
-│   │   └── PenggunaDAO.java         # Autentikasi & manajemen profil pengguna
-│   ├── model/
-│   │   ├── Dompet.java              # Abstract model dompet (+ DompetTunai, EWallet, RekeningBank)
-│   │   ├── Transaksi.java           # Abstract model transaksi (+ Pemasukan, Pengeluaran)
-│   │   └── Pengguna.java            # Model data pengguna
-│   ├── ui/
-│   │   ├── Theme.java               # Sentralisasi warna, font, komponen, filter input, & listener
-│   │   ├── Dialogs.java             # Dialog kustom aplikasi
-│   │   ├── Sidebar.java             # Navigasi sidebar
-│   │   ├── CategoryPiePanel.java    # Grafik pie rincian kategori
-│   │   ├── LoginFrame.java          # Halaman login & registrasi
-│   │   ├── ProfilePanel.java        # Halaman profil pengguna
-│   │   └── DashboardFrame.java      # Dashboard utama & seluruh modul keuangan
-│   └── util/
-│       └── PasswordUtil.java        # Utilitas hash & verifikasi password (BCrypt)
-└── pom.xml                          # Konfigurasi build & dependensi Maven
-```
 
 ## Persyaratan
 - JDK 17+
