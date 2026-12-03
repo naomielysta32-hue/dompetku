@@ -716,6 +716,23 @@ public class KeuanganDAO extends BaseDAO {
                 r.getString(4), r.getString(5), r.getBigDecimal(6), r.getString(7)), params.toArray());
     }
 
+    /** Semua transaksi dalam rentang tanggal (tanpa batas 500 baris), dipakai untuk ekspor PDF. */
+    public List<TransaksiRow> riwayatPeriode(long uid, LocalDate mulai, LocalDate akhir) throws SQLException {
+        validasiPeriodeLaporan(mulai, akhir);
+        String q = """
+                SELECT t.id_transaksi, t.tanggal_transaksi, t.jenis_transaksi, d.nama_dompet,
+                       COALESCE(k.nama_kategori,'-'), t.nominal, COALESCE(t.keterangan,'')
+                FROM transaksi t
+                JOIN dompet d ON d.id_dompet=t.id_dompet
+                LEFT JOIN kategori k ON k.id_kategori=t.id_kategori
+                WHERE d.id_pengguna=? AND t.tanggal_transaksi::date BETWEEN ? AND ?
+                ORDER BY t.tanggal_transaksi DESC, t.id_transaksi DESC
+                """;
+        return queryList(q, r -> new TransaksiRow(
+                r.getLong(1), r.getTimestamp(2).toLocalDateTime(), r.getString(3),
+                r.getString(4), r.getString(5), r.getBigDecimal(6), r.getString(7)), uid, mulai, akhir);
+    }
+
     // ================= LAPORAN =================
 
     public Ringkasan ringkasan(long uid, LocalDate mulai, LocalDate akhir) throws SQLException {
@@ -774,7 +791,7 @@ public class KeuanganDAO extends BaseDAO {
                 FROM daftar_bulan b LEFT JOIN rekap r ON r.bulan=b.bulan ORDER BY b.bulan
                 """;
         return queryList(q, r -> new TrenBulanan(
-                YearMonth.from(r.getDate(1).toLocalDate()), r.getBigDecimal(2), r.getBigDecimal(3)),
+                        YearMonth.from(r.getDate(1).toLocalDate()), r.getBigDecimal(2), r.getBigDecimal(3)),
                 mulai, akhir, uid, mulai, akhir);
     }
 
