@@ -62,6 +62,30 @@ public class KeuanganDAO extends BaseDAO {
         }
     }
 
+    private static void validasiTransaksi(Transaksi t) {
+        if (t == null) {
+            throw new IllegalArgumentException("Data transaksi tidak boleh kosong.");
+        }
+
+        validasiJenisTransaksi(t.getJenisTransaksi());
+
+        if (t.getIdDompet() <= 0) {
+            throw new IllegalArgumentException("Silakan pilih dompet.");
+        }
+
+        if (t.getNominal() == null || t.getNominal().signum() <= 0) {
+            throw new IllegalArgumentException("Nominal transaksi harus lebih dari nol.");
+        }
+
+        if (t.getTanggal() == null) {
+            throw new IllegalArgumentException("Tanggal transaksi wajib diisi.");
+        }
+
+        if (t.getNominal().scale() > 2) {
+            throw new IllegalArgumentException("Nominal maksimal memiliki dua angka di belakang koma.");
+        }
+    }
+
     private static String formatRupiah(BigDecimal n) {
         NumberFormat nf = NumberFormat.getCurrencyInstance(Locale.forLanguageTag("id-ID"));
         nf.setMinimumFractionDigits(0);
@@ -229,27 +253,44 @@ public class KeuanganDAO extends BaseDAO {
 
     // [OOP - Polymorphism]: Parameter Transaksi memproses Pemasukan maupun Pengeluaran lewat method getJenisTransaksi().
     public long tambahTransaksi(long uid, Transaksi t) throws SQLException {
-        String ketTrx = t.getKeterangan() == null ? "" : t.getKeterangan().trim();
-        if (ketTrx.startsWith(PREFIX_TRANSFER_KELUAR) || ketTrx.startsWith(PREFIX_TRANSFER_MASUK)) {
-            throw new SQLException("Keterangan tidak boleh diawali \"Transfer Keluar:\" atau \"Transfer Masuk:\".");
-        }
-        return inTransaction(c -> {
-            if (!ownsWallet(c, uid, t.getIdDompet())) throw new SQLException("Dompet bukan milik akun ini.");
-            queryOne(c, "SELECT id_dompet FROM dompet WHERE id_dompet=? FOR UPDATE", r -> r.getLong(1), t.getIdDompet());
+        validasiTransaksi(t);
 
-            if (t.getIdKategori() != null && !ownsCategory(c, uid, t.getIdKategori(), t.getJenisTransaksi())) {
-                throw new SQLException("Kategori tidak valid untuk pengguna/jenis transaksi.");
+        String ketTrx = t.getKeterangan() == null ? "" : t.getKeterangan().trim();
+
+        if (ketTrx.startsWith(PREFIX_TRANSFER_KELUAR)
+                || ketTrx.startsWith(PREFIX_TRANSFER_MASUK)) {
+            throw new SQLException("Keterangan tidak boleh diawali Transfer Keluar atau Transfer Masuk.");
+        }
+
+        return inTransaction(c -> {
+            if (!ownsWallet(c, uid, t.getIdDompet())) {
+                throw new SQLException("Dompet bukan milik akun ini.");
             }
+
+            queryOne(c,
+                    "SELECT id_dompet FROM dompet WHERE id_dompet=? FOR UPDATE",
+                    r -> r.getLong(1), t.getIdDompet());
+
+            if (t.getIdKategori() != null
+                    && !ownsCategory(c, uid, t.getIdKategori(), t.getJenisTransaksi())) {
+                throw new SQLException("Kategori tidak valid untuk jenis transaksi.");
+            }
+
             if ("PENGELUARAN".equals(t.getJenisTransaksi())) {
                 if (saldo(c, t.getIdDompet()).compareTo(t.getNominal()) < 0) {
                     throw new SQLException("Saldo dompet tidak mencukupi.");
                 }
-                if (t.getIdKategori() != null) {
-                    validasiAnggaran(c, uid, t.getIdKategori(), t.getTanggal(), t.getNominal());
-                }
             }
-            return insertTransaksi(c, t.getIdDompet(), t.getIdKategori(), t.getJenisTransaksi(),
-                    t.getNominal(), t.getTanggal().atTime(LocalTime.now()), ketTrx);
+
+            return insertTransaksi(
+                    c,
+                    t.getIdDompet(),
+                    t.getIdKategori(),
+                    t.getJenisTransaksi(),
+                    t.getNominal(),
+                    t.getTanggal().atTime(LocalTime.now()),
+                    ketTrx
+            );
         });
     }
 
@@ -295,6 +336,74 @@ public class KeuanganDAO extends BaseDAO {
         }
     }
 
+    private void validasiAnggaranEdit(
+            Connection c,
+            long uid,
+            long idTransaksi,
+            long idKategori,
+            LocalDate tanggal,
+            BigDecimal nominalBaru
+    ) throws SQLException {
+
+        String qAnggaran = """
+            SELECT a.id_anggaran, k.nama_kategori,
+                   a.periode_mulai, a.periode_selesai, a.batas_anggaran
+            FROM anggaran a
+            JOIN kategori k ON k.id_kategori = a.id_kategori
+            WHERE a.id_pengguna = ?
+              AND a.id_kategori = ?
+              AND ? BETWEEN a.periode_mulai AND a.periode_selesai
+            FOR UPDATE OF a
+            """;
+
+        List<Object[]> daftar = queryList(c, qAnggaran, r -> new Object[]{
+                r.getLong(1),
+                r.getString(2),
+                r.getDate(3).toLocalDate(),
+                r.getDate(4).toLocalDate(),
+                r.getBigDecimal(5)
+        }, uid, idKategori, tanggal);
+
+        for (Object[] a : daftar) {
+
+            String namaKategori = (String) a[1];
+            LocalDate mulai = (LocalDate) a[2];
+            LocalDate selesai = (LocalDate) a[3];
+            BigDecimal batas = (BigDecimal) a[4];
+
+            BigDecimal terpakai = queryOne(c, """
+                SELECT COALESCE(SUM(t.nominal), 0)
+                FROM transaksi t
+                JOIN dompet d ON d.id_dompet = t.id_dompet
+                WHERE d.id_pengguna = ?
+                  AND t.id_kategori = ?
+                  AND t.jenis_transaksi = 'PENGELUARAN'
+                  AND t.id_transaksi <> ?
+                  AND t.tanggal_transaksi::date BETWEEN ? AND ?
+                """,
+                    r -> r.getBigDecimal(1),
+                    uid, idKategori, idTransaksi, mulai, selesai
+            ).orElse(BigDecimal.ZERO);
+
+            BigDecimal totalBaru = terpakai.add(nominalBaru);
+
+            if (totalBaru.compareTo(batas) > 0) {
+
+                BigDecimal sisa = batas.subtract(terpakai)
+                        .max(BigDecimal.ZERO);
+
+                throw new SQLException(
+                        "Transaksi ditolak! Nominal pengeluaran melebihi batas anggaran kategori '"
+                                + namaKategori + "' (periode "
+                                + mulai + " s.d. " + selesai + ").\n"
+                                + "Batas Anggaran: " + formatRupiah(batas)
+                                + " | Terpakai: " + formatRupiah(terpakai)
+                                + " | Sisa Anggaran: " + formatRupiah(sisa)
+                );
+            }
+        }
+    }
+
     public void transfer(long uid, long sumber, long tujuan, BigDecimal nominal, String ket) throws SQLException {
         if (sumber == tujuan || nominal == null || nominal.signum() <= 0) {
             throw new IllegalArgumentException("Dompet harus berbeda dan nominal harus positif.");
@@ -313,6 +422,220 @@ public class KeuanganDAO extends BaseDAO {
             LocalDateTime now = LocalDateTime.now();
             insertTransaksi(c, sumber, null, "PENGELUARAN", nominal, now, PREFIX_TRANSFER_KELUAR + " " + k);
             insertTransaksi(c, tujuan, null, "PEMASUKAN", nominal, now, PREFIX_TRANSFER_MASUK + " " + k);
+        });
+    }
+
+    public void ubahTransaksi(
+            long uid,
+            long idTransaksi,
+            long idDompetBaru,
+            Long idKategoriBaru,
+            String jenisBaru,
+            BigDecimal nominalBaru,
+            LocalDate tanggalBaru,
+            String keteranganBaru
+    ) throws SQLException {
+
+        validasiJenisTransaksi(jenisBaru);
+
+        if (idDompetBaru <= 0) {
+            throw new IllegalArgumentException("Pilih dompet terlebih dahulu.");
+        }
+
+        if (nominalBaru == null || nominalBaru.signum() <= 0) {
+            throw new IllegalArgumentException("Nominal harus lebih dari nol.");
+        }
+
+        if (nominalBaru.scale() > 2) {
+            throw new IllegalArgumentException("Nominal maksimal dua angka desimal.");
+        }
+
+        if (tanggalBaru == null) {
+            throw new IllegalArgumentException("Tanggal transaksi wajib diisi.");
+        }
+
+        String ket = keteranganBaru == null ? "" : keteranganBaru.trim();
+
+        if (ket.startsWith(PREFIX_TRANSFER_KELUAR)
+                || ket.startsWith(PREFIX_TRANSFER_MASUK)) {
+            throw new SQLException("Keterangan transaksi tidak valid.");
+        }
+
+        inTransaction(c -> {
+
+            Object[] lama = queryOne(c, """
+                SELECT t.id_dompet, t.jenis_transaksi, t.nominal,
+                       COALESCE(t.keterangan, '')
+                FROM transaksi t
+                JOIN dompet d ON d.id_dompet = t.id_dompet
+                WHERE t.id_transaksi = ?
+                  AND d.id_pengguna = ?
+                FOR UPDATE OF t
+                """,
+                    r -> new Object[]{
+                            r.getLong(1),
+                            r.getString(2),
+                            r.getBigDecimal(3),
+                            r.getString(4)
+                    },
+                    idTransaksi, uid
+            ).orElseThrow(() -> new SQLException("Transaksi tidak ditemukan."));
+
+            long dompetLama = (long) lama[0];
+            String jenisLama = (String) lama[1];
+            BigDecimal nominalLama = (BigDecimal) lama[2];
+            String ketLama = (String) lama[3];
+
+            if (ketLama.startsWith(PREFIX_TRANSFER_KELUAR)
+                    || ketLama.startsWith(PREFIX_TRANSFER_MASUK)) {
+                throw new SQLException("Transaksi transfer tidak dapat diedit secara terpisah.");
+            }
+
+            // Kunci dompet agar saldo tidak berubah bersamaan.
+            queryList(c, """
+                SELECT id_dompet
+                FROM dompet
+                WHERE id_dompet IN (?, ?)
+                ORDER BY id_dompet
+                FOR UPDATE
+                """,
+                    r -> r.getLong(1), dompetLama, idDompetBaru
+            );
+
+            if (!ownsWallet(c, uid, idDompetBaru)) {
+                throw new SQLException("Dompet tujuan tidak valid.");
+            }
+
+            if (idKategoriBaru != null
+                    && !ownsCategory(c, uid, idKategoriBaru, jenisBaru)) {
+                throw new SQLException("Kategori tidak sesuai dengan jenis transaksi.");
+            }
+
+            BigDecimal saldoLama = saldo(c, dompetLama);
+            BigDecimal efekLama = "PEMASUKAN".equals(jenisLama)
+                    ? nominalLama : nominalLama.negate();
+
+            BigDecimal saldoSetelahDiedit;
+
+            if (dompetLama == idDompetBaru) {
+                BigDecimal efekBaru = "PEMASUKAN".equals(jenisBaru)
+                        ? nominalBaru : nominalBaru.negate();
+
+                saldoSetelahDiedit = saldoLama.subtract(efekLama).add(efekBaru);
+
+            } else {
+                BigDecimal saldoDompetLama = saldoLama.subtract(efekLama);
+
+                if (saldoDompetLama.signum() < 0) {
+                    throw new SQLException(
+                            "Transaksi tidak dapat dipindahkan karena saldo dompet lama akan negatif."
+                    );
+                }
+
+                BigDecimal saldoBaru = saldo(c, idDompetBaru);
+                BigDecimal efekBaru = "PEMASUKAN".equals(jenisBaru)
+                        ? nominalBaru : nominalBaru.negate();
+
+                saldoSetelahDiedit = saldoBaru.add(efekBaru);
+            }
+
+            if (saldoSetelahDiedit.signum() < 0) {
+                throw new SQLException("Saldo dompet tidak mencukupi setelah transaksi diedit.");
+            }
+
+            int updated = executeUpdate(c, """
+                UPDATE transaksi
+                SET id_dompet = ?,
+                    id_kategori = ?,
+                    jenis_transaksi = ?,
+                    nominal = ?,
+                    tanggal_transaksi = ?,
+                    keterangan = ?
+                WHERE id_transaksi = ?
+                """,
+                    idDompetBaru,
+                    idKategoriBaru,
+                    jenisBaru,
+                    nominalBaru,
+                    tanggalBaru.atTime(LocalTime.now()),
+                    ket,
+                    idTransaksi
+            );
+
+            if (updated == 0) {
+                throw new SQLException("Gagal memperbarui transaksi.");
+            }
+        });
+    }
+
+    public void hapusTransaksi(long uid, long idTransaksi) throws SQLException {
+
+        inTransaction(c -> {
+
+            Object[] data = queryOne(c, """
+                SELECT t.id_dompet,
+                       t.jenis_transaksi,
+                       t.nominal,
+                       COALESCE(t.keterangan, '')
+                FROM transaksi t
+                JOIN dompet d ON d.id_dompet = t.id_dompet
+                WHERE t.id_transaksi = ?
+                  AND d.id_pengguna = ?
+                FOR UPDATE OF t
+                """,
+                    r -> new Object[]{
+                            r.getLong(1),
+                            r.getString(2),
+                            r.getBigDecimal(3),
+                            r.getString(4)
+                    },
+                    idTransaksi, uid
+            ).orElseThrow(() -> new SQLException("Transaksi tidak ditemukan."));
+
+            long idDompet = (long) data[0];
+            String jenis = (String) data[1];
+            BigDecimal nominal = (BigDecimal) data[2];
+            String keterangan = (String) data[3];
+
+            // Transaksi transfer tidak boleh dihapus secara terpisah.
+            if (keterangan.startsWith(PREFIX_TRANSFER_KELUAR)
+                    || keterangan.startsWith(PREFIX_TRANSFER_MASUK)) {
+
+                throw new SQLException(
+                        "Transaksi transfer tidak dapat dihapus secara terpisah."
+                );
+            }
+
+            // Kunci dompet agar saldo tidak berubah bersamaan.
+            queryOne(c,
+                    "SELECT id_dompet FROM dompet WHERE id_dompet = ? FOR UPDATE",
+                    r -> r.getLong(1),
+                    idDompet
+            );
+
+            // Hitung saldo setelah transaksi dihapus.
+            BigDecimal saldoSekarang = saldo(c, idDompet);
+
+            BigDecimal efekTransaksi = "PEMASUKAN".equals(jenis)
+                    ? nominal
+                    : nominal.negate();
+
+            BigDecimal saldoSetelahHapus = saldoSekarang.subtract(efekTransaksi);
+
+            if (saldoSetelahHapus.signum() < 0) {
+                throw new SQLException(
+                        "Transaksi tidak dapat dihapus karena saldo dompet akan menjadi negatif."
+                );
+            }
+
+            int deleted = executeUpdate(c, """
+                DELETE FROM transaksi
+                WHERE id_transaksi = ?
+                """, idTransaksi);
+
+            if (deleted == 0) {
+                throw new SQLException("Gagal menghapus transaksi.");
+            }
         });
     }
 
@@ -393,6 +716,23 @@ public class KeuanganDAO extends BaseDAO {
                 r.getString(4), r.getString(5), r.getBigDecimal(6), r.getString(7)), params.toArray());
     }
 
+    /** Semua transaksi dalam rentang tanggal (tanpa batas 500 baris), dipakai untuk ekspor PDF. */
+    public List<TransaksiRow> riwayatPeriode(long uid, LocalDate mulai, LocalDate akhir) throws SQLException {
+        validasiPeriodeLaporan(mulai, akhir);
+        String q = """
+                SELECT t.id_transaksi, t.tanggal_transaksi, t.jenis_transaksi, d.nama_dompet,
+                       COALESCE(k.nama_kategori,'-'), t.nominal, COALESCE(t.keterangan,'')
+                FROM transaksi t
+                JOIN dompet d ON d.id_dompet=t.id_dompet
+                LEFT JOIN kategori k ON k.id_kategori=t.id_kategori
+                WHERE d.id_pengguna=? AND t.tanggal_transaksi::date BETWEEN ? AND ?
+                ORDER BY t.tanggal_transaksi DESC, t.id_transaksi DESC
+                """;
+        return queryList(q, r -> new TransaksiRow(
+                r.getLong(1), r.getTimestamp(2).toLocalDateTime(), r.getString(3),
+                r.getString(4), r.getString(5), r.getBigDecimal(6), r.getString(7)), uid, mulai, akhir);
+    }
+
     // ================= LAPORAN =================
 
     public Ringkasan ringkasan(long uid, LocalDate mulai, LocalDate akhir) throws SQLException {
@@ -451,7 +791,7 @@ public class KeuanganDAO extends BaseDAO {
                 FROM daftar_bulan b LEFT JOIN rekap r ON r.bulan=b.bulan ORDER BY b.bulan
                 """;
         return queryList(q, r -> new TrenBulanan(
-                YearMonth.from(r.getDate(1).toLocalDate()), r.getBigDecimal(2), r.getBigDecimal(3)),
+                        YearMonth.from(r.getDate(1).toLocalDate()), r.getBigDecimal(2), r.getBigDecimal(3)),
                 mulai, akhir, uid, mulai, akhir);
     }
 

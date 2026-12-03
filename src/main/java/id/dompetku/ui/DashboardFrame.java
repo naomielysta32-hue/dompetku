@@ -53,6 +53,7 @@ public class DashboardFrame extends JFrame {
     private final JLabel lblSelisih = new JLabel("Rp 0", SwingConstants.LEFT);
     private final JLabel lblStatusTarget = new JLabel("Memuat...", SwingConstants.LEFT);
     private final JLabel lblStatusUtang = new JLabel("Memuat...", SwingConstants.LEFT);
+    private JButton btnTambahSetoran;
 
     private final JTable tblRincian = new JTable();
     private final CardLayout cards = new CardLayout();
@@ -198,7 +199,7 @@ public class DashboardFrame extends JFrame {
                     if (used.compareTo(limit) > 0) {
                         addAlertIfVisible("anggaran:" + a[0] + ":lebih",
                                 "🚨 ANGGARAN TERLAMPAUI: Kategori '" + a[1] + "' melebihi batas sebesar "
-                                + money(used.subtract(limit)) + " (" + pct + "% dari batas anggaran)!", Theme.EXPENSE, "anggaran");
+                                        + money(used.subtract(limit)) + " (" + pct + "% dari batas anggaran)!", Theme.EXPENSE, "anggaran");
                     } else if (pct.compareTo(new BigDecimal("100")) >= 0) {
                         addAlertIfVisible("anggaran:" + a[0] + ":habis",
                                 "🚨 ANGGARAN HABIS: Kategori '" + a[1] + "' telah mencapai " + pct + "% dari batas anggaran!", Theme.EXPENSE, "anggaran");
@@ -391,7 +392,7 @@ public class DashboardFrame extends JFrame {
         JTextField saldo = Theme.rupiahField("0");
 
         if (Dialogs.showConfirmDialog(this, new Object[]{"Nama Dompet (hanya huruf):", nama,
-                "Jenis Akun:", jenis, "Saldo Awal (Rp):", saldo},
+                        "Jenis Akun:", jenis, "Saldo Awal (Rp):", saldo},
                 "Tambah Dompet Baru", JOptionPane.OK_CANCEL_OPTION) != JOptionPane.OK_OPTION) return;
         try {
             KeuanganDAO.validasiNamaDompet(nama.getText());
@@ -425,7 +426,7 @@ public class DashboardFrame extends JFrame {
                     + money(w.saldo()) + "</b>. Mengubah saldo awal akan ikut mengubah saldo saat ini.</div></html>");
 
             if (Dialogs.showConfirmDialog(this, new Object[]{"Nama Dompet (hanya huruf):", nama,
-                    "Jenis Akun:", jenis, "Saldo Awal (Rp):", saldoAwal, note},
+                            "Jenis Akun:", jenis, "Saldo Awal (Rp):", saldoAwal, note},
                     "Edit Dompet", JOptionPane.OK_CANCEL_OPTION) != JOptionPane.OK_OPTION) return;
 
             KeuanganDAO.validasiNamaDompet(nama.getText());
@@ -561,7 +562,8 @@ public class DashboardFrame extends JFrame {
             }
             table.setModel(m);
             hideIdColumn(table);
-            setColumnWidths(table, 240, 130, 170, 140, 140, 200);        } catch (Exception e) {
+            setColumnWidths(table, 240, 130, 170, 140, 140, 200);
+        } catch (Exception e) {
             error(e);
         }
     }
@@ -587,8 +589,8 @@ public class DashboardFrame extends JFrame {
             type.addActionListener(e -> loadCats.run());
 
             if (Dialogs.showConfirmDialog(this, new Object[]{
-                    "Jenis Transaksi:", type, "Pilih Dompet:", wallet, "Nominal (Rp):", nominal,
-                    "Pilih Tanggal:", dateChooser, "Kategori:", kategori, "Catatan/Keterangan:", ket},
+                            "Jenis Transaksi:", type, "Pilih Dompet:", wallet, "Nominal (Rp):", nominal,
+                            "Pilih Tanggal:", dateChooser, "Kategori:", kategori, "Catatan/Keterangan:", ket},
                     "Catat Transaksi", JOptionPane.OK_CANCEL_OPTION) != JOptionPane.OK_OPTION) return;
 
             if (wallet.getSelectedIndex() < 0 || kategori.getSelectedItem() == null) {
@@ -819,8 +821,8 @@ public class DashboardFrame extends JFrame {
             JTextField nominal = Theme.rupiahField(null), ket = new JTextField();
 
             if (Dialogs.showConfirmDialog(this, new Object[]{
-                    "Dompet Sumber (Dari):", src, "Dompet Tujuan (Ke):", dst,
-                    "Nominal Transfer (Rp):", nominal, "Catatan/Keterangan:", ket},
+                            "Dompet Sumber (Dari):", src, "Dompet Tujuan (Ke):", dst,
+                            "Nominal Transfer (Rp):", nominal, "Catatan/Keterangan:", ket},
                     "Konfirmasi Transfer", JOptionPane.OK_CANCEL_OPTION) != JOptionPane.OK_OPTION) return;
 
             if (src.getSelectedIndex() < 0 || dst.getSelectedIndex() < 0) { info("Pilih dompet sumber dan tujuan terlebih dahulu."); return; }
@@ -953,7 +955,7 @@ public class DashboardFrame extends JFrame {
             JTextField batas = Theme.rupiahField(null);
 
             if (Dialogs.showConfirmDialog(this, new Object[]{
-                    "Kategori Pengeluaran:", c, "Tanggal Mulai:", mulai, "Tanggal Selesai:", akhir, "Batas Anggaran (Rp):", batas},
+                            "Kategori Pengeluaran:", c, "Tanggal Mulai:", mulai, "Tanggal Selesai:", akhir, "Batas Anggaran (Rp):", batas},
                     "Tambah Anggaran Pengeluaran", JOptionPane.OK_CANCEL_OPTION) != JOptionPane.OK_OPTION) return;
 
             var selected = (KeuanganDAO.KategoriRow) c.getSelectedItem();
@@ -994,9 +996,12 @@ public class DashboardFrame extends JFrame {
         JPanel p = Theme.page();
         p.setLayout(new BorderLayout(0, 16));
 
-        JButton add = Theme.button("+ Buat Impian"), con = Theme.buttonDark("+ Tambah Setoran");
+        JButton add = Theme.button("+ Buat Impian");
+
+        btnTambahSetoran = Theme.buttonDark("+ Tambah Setoran");
+
         add.addActionListener(e -> addTarget());
-        con.addActionListener(e -> contribute());
+        btnTambahSetoran.addActionListener(e -> contribute());
 
         JPanel titlePanel = new JPanel();
         titlePanel.setOpaque(false);
@@ -1007,7 +1012,7 @@ public class DashboardFrame extends JFrame {
         JPanel header = new JPanel(new BorderLayout(10, 10));
         header.setOpaque(false);
         header.add(titlePanel, BorderLayout.WEST);
-        header.add(Theme.buttonRow(con, add), BorderLayout.EAST);
+        header.add(Theme.buttonRow(btnTambahSetoran, add), BorderLayout.EAST);
         p.add(header, BorderLayout.NORTH);
 
         JPanel cards = new JPanel();
@@ -1029,6 +1034,15 @@ public class DashboardFrame extends JFrame {
         container.removeAll();
         try {
             List<String[]> targets = dao.target(user.getIdPengguna());
+            boolean adaTargetAktif = targets.stream()
+                    .anyMatch(r -> {
+                        BigDecimal target = new BigDecimal(r[2]);
+                        BigDecimal terkumpul = new BigDecimal(r[3]);
+
+                        return terkumpul.compareTo(target) < 0;
+                    });
+
+            btnTambahSetoran.setEnabled(adaTargetAktif);
             if (targets.isEmpty()) {
                 JPanel empty = Theme.card();
                 empty.setLayout(new BoxLayout(empty, BoxLayout.Y_AXIS));
@@ -1202,34 +1216,60 @@ public class DashboardFrame extends JFrame {
     private void contribute() {
         try {
             var targets = dao.target(user.getIdPengguna());
-            if (targets.isEmpty()) { info("Buat target tabungan terlebih dahulu."); return; }
 
-            var activeTargets = targets.stream().filter(r -> {
-                BigDecimal targetNom = new BigDecimal(r[2]);
-                BigDecimal terkumpul = new BigDecimal(r[3]);
-                return !"TERCAPAI".equalsIgnoreCase(r[4])
-                        && !"DIBATALKAN".equalsIgnoreCase(r[4])
-                        && terkumpul.compareTo(targetNom) < 0;
-            }).toList();
+            // Mengambil target yang belum tercapai
+            List<String[]> targetAktif = targets.stream()
+                    .filter(r -> {
+                        BigDecimal target = new BigDecimal(r[2]);
+                        BigDecimal terkumpul = new BigDecimal(r[3]);
 
-            if (activeTargets.isEmpty()) {
-                Dialogs.showMessageDialog(this,
-                        "Semua target tabungan sudah tercapai! Tidak dapat mengisi setoran lagi untuk target yang sudah tercapai.",
-                        "Target Tercapai", JOptionPane.WARNING_MESSAGE);
+                        return terkumpul.compareTo(target) < 0;
+                    })
+                    .toList();
+
+            if (targetAktif.isEmpty()) {
+                info("Semua target tabungan sudah tercapai.");
                 return;
             }
 
-            JComboBox<String> c = combo(activeTargets.stream().map(r -> {
-                BigDecimal sisa = new BigDecimal(r[2]).subtract(new BigDecimal(r[3])).max(BigDecimal.ZERO);
-                return r[1] + " (Sisa " + money(sisa) + ")";
-            }).toList());
-            JTextField n = Theme.rupiahField(null), k = new JTextField();
+            JComboBox<String> c = combo(
+                    targetAktif.stream()
+                            .map(r -> r[1])
+                            .toList()
+            );
 
-            if (Dialogs.showConfirmDialog(this, new Object[]{"Target Impian:", c, "Nominal Setoran (Rp):", n, "Keterangan/Sumber Dana:", k},
-                    "Tambah Setoran Tabungan", JOptionPane.OK_CANCEL_OPTION) != JOptionPane.OK_OPTION) return;
-            if (c.getSelectedIndex() < 0) { info("Pilih target tabungan terlebih dahulu."); return; }
-            dao.kontribusi(user.getIdPengguna(), Long.parseLong(activeTargets.get(c.getSelectedIndex())[0]), amount(n.getText()), k.getText());
+            JTextField n = Theme.rupiahField(null);
+            JTextField k = new JTextField();
+
+            if (Dialogs.showConfirmDialog(
+                    this,
+                    new Object[]{
+                            "Target Impian:", c,
+                            "Nominal Setoran (Rp):", n,
+                            "Keterangan/Sumber Dana:", k
+                    },
+                    "Tambah Setoran Tabungan",
+                    JOptionPane.OK_CANCEL_OPTION
+            ) != JOptionPane.OK_OPTION) {
+                return;
+            }
+
+            if (c.getSelectedIndex() < 0) {
+                info("Pilih target tabungan terlebih dahulu.");
+                return;
+            }
+
+            String[] selected = targetAktif.get(c.getSelectedIndex());
+
+            dao.kontribusi(
+                    user.getIdPengguna(),
+                    Long.parseLong(selected[0]),
+                    amount(n.getText()),
+                    k.getText()
+            );
+
             refreshAll();
+
         } catch (Exception e) {
             error(e);
         }
@@ -1271,7 +1311,7 @@ public class DashboardFrame extends JFrame {
         JDateChooser tempo = buatDateChooser(LocalDate.now().plusMonths(1));
 
         if (Dialogs.showConfirmDialog(this, new Object[]{
-                "Jenis Catatan:", jenis, "Nama Pihak (Orang/Lembaga):", pihak, "Nominal Utama (Rp):", nom, "Jatuh Tempo:", tempo},
+                        "Jenis Catatan:", jenis, "Nama Pihak (Orang/Lembaga):", pihak, "Nominal Utama (Rp):", nom, "Jatuh Tempo:", tempo},
                 "Catat Utang/Piutang Baru", JOptionPane.OK_CANCEL_OPTION) != JOptionPane.OK_OPTION) return;
         try {
             if (pihak.getText().trim().matches(".*\\d.*")) throw new IllegalArgumentException("Nama pihak tidak boleh mengandung angka.");
@@ -1294,7 +1334,7 @@ public class DashboardFrame extends JFrame {
             JTextField n = Theme.rupiahField(null);
 
             if (Dialogs.showConfirmDialog(this, new Object[]{
-                    "Pilih Catatan Utang/Piutang:", c, "Pilih Dompet:", walletCombo, "Nominal Pembayaran (Rp):", n},
+                            "Pilih Catatan Utang/Piutang:", c, "Pilih Dompet:", walletCombo, "Nominal Pembayaran (Rp):", n},
                     "Catat Pembayaran / Angsuran", JOptionPane.OK_CANCEL_OPTION) != JOptionPane.OK_OPTION) return;
             if (c.getSelectedIndex() < 0 || walletCombo.getSelectedIndex() < 0) {
                 info("Pilih catatan utang/piutang dan dompet terlebih dahulu."); return;
@@ -1375,11 +1415,22 @@ public class DashboardFrame extends JFrame {
             } catch (Exception ex) { error(ex); }
         });
 
-        JPanel filterBar = new JPanel(new FlowLayout(FlowLayout.LEFT, 10, 0));
+        // PERBAIKAN: filter dibagi dua baris agar tombol "Ekspor File PDF" tidak terpotong
+        // (FlowLayout satu baris di BorderLayout.NORTH memotong baris kedua saat jendela sempit).
+        JPanel rowTanggal = new JPanel(new FlowLayout(FlowLayout.LEFT, 10, 0));
+        rowTanggal.setOpaque(false);
+        rowTanggal.add(Theme.label("Mulai:", 14, true));   rowTanggal.add(start);
+        rowTanggal.add(Theme.label("Selesai:", 14, true)); rowTanggal.add(end);
+
+        JPanel rowTombol = new JPanel(new FlowLayout(FlowLayout.LEFT, 10, 0));
+        rowTombol.setOpaque(false);
+        rowTombol.add(show);
+        rowTombol.add(pdf);
+
+        JPanel filterBar = new JPanel(new GridLayout(2, 1, 0, 8));
         filterBar.setOpaque(false);
-        filterBar.add(Theme.label("Mulai:", 14, true)); filterBar.add(start);
-        filterBar.add(Theme.label("Selesai:", 14, true)); filterBar.add(end);
-        filterBar.add(show); filterBar.add(pdf);
+        filterBar.add(rowTanggal);
+        filterBar.add(rowTombol);
 
         JPanel chartContainer = new JPanel(new GridLayout(1, 2, 16, 0));
         chartContainer.setBackground(Theme.WHITE);
@@ -1422,7 +1473,8 @@ public class DashboardFrame extends JFrame {
         var ringkasan = dao.ringkasan(user.getIdPengguna(), mulai, akhir);
         var katIn = dao.rincianKategori(user.getIdPengguna(), "PEMASUKAN", mulai, akhir);
         var katOut = dao.rincianKategori(user.getIdPengguna(), "PENGELUARAN", mulai, akhir);
-        var riwayatSemua = dao.riwayat(user.getIdPengguna(), "", 1000);
+        // PERBAIKAN: ambil transaksi langsung per periode (tanpa batas 500 dan tanpa filter di Java)
+        var riwayatPeriode = dao.riwayatPeriode(user.getIdPengguna(), mulai, akhir);
 
         Document doc = new Document(PageSize.A4, 36, 36, 40, 40);
         try (FileOutputStream fos = new FileOutputStream(file)) {
@@ -1438,8 +1490,10 @@ public class DashboardFrame extends JFrame {
             Paragraph title = new Paragraph("LAPORAN KEUANGAN DOMPETKU", titleFont);
             title.setAlignment(Element.ALIGN_CENTER);
             doc.add(title);
+
             Paragraph meta = new Paragraph("Pemilik Akun: " + user.getNama() + " (@" + user.getUsername() + ")\n"
-                    + "Periode Laporan: " + formatTanggalIndonesia(mulai.toString()) + " s.d. " + formatTanggalIndonesia(akhir.toString()) + "\n\n", subFont);            meta.setAlignment(Element.ALIGN_CENTER);
+                    + "Periode Laporan: " + formatTanggalIndonesia(mulai.toString()) + " s.d. " + formatTanggalIndonesia(akhir.toString()) + "\n\n", subFont);
+            meta.setAlignment(Element.ALIGN_CENTER);
             doc.add(meta);
 
             addPdfSection(doc, "1. Ringkasan Keuangan", new PdfPTable(2), secFont, headFont, bodyFont,
@@ -1458,11 +1512,15 @@ public class DashboardFrame extends JFrame {
                     katOut.stream().map(i -> new String[]{i.nama(), money(i.total()), i.persentase().toPlainString() + "%"}).toList(),
                     new String[]{"Belum ada data pengeluaran", "-", "-"});
 
-            List<String[]> trxRows = riwayatSemua.stream()
-                    .filter(r -> { LocalDate t = r.tanggal().toLocalDate(); return !t.isBefore(mulai) && !t.isAfter(akhir); })
-                    .map(r -> new String[]{formatTanggalIndonesia(r.tanggal().toLocalDate().toString()), r.jenis(), r.dompet(), r.kategori(),                            money(r.nominal()), r.keterangan() == null ? "-" : r.keterangan()})
+            List<String[]> trxRows = riwayatPeriode.stream()
+                    .map(r -> new String[]{
+                            formatTanggalIndonesia(r.tanggal().toLocalDate().toString()),
+                            r.jenis(), r.dompet(), r.kategori(), money(r.nominal()),
+                            r.keterangan() == null || r.keterangan().isBlank() ? "-" : r.keterangan()})
                     .toList();
-            addPdfSection(doc, "4. Daftar Transaksi Periode Terpilih", new PdfPTable(new float[]{2.2f, 1.8f, 2f, 2.2f, 2.2f, 3f}),
+
+            addPdfSection(doc, "4. Daftar Transaksi Periode Terpilih",
+                    new PdfPTable(new float[]{2.2f, 1.8f, 2f, 2.2f, 2.2f, 3f}),
                     secFont, headFont, bodyFont,
                     new String[]{"Tanggal", "Jenis", "Dompet", "Kategori", "Nominal", "Keterangan"},
                     trxRows, new String[]{"-", "-", "Tidak ada transaksi pada periode ini", "-", "-", "-"});
