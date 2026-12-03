@@ -48,7 +48,7 @@ public final class DatabaseConnection {
     private static Connection open() throws SQLException {
         String url = env("DOMPETKU_DB_URL", "jdbc:postgresql://localhost:5432/dompetku");
         String user = env("DOMPETKU_DB_USER", "postgres");
-        String pass = env("DOMPETKU_DB_PASSWORD", "p");
+        String pass = env("DOMPETKU_DB_PASSWORD", "e");
         try {
             return DriverManager.getConnection(url, user, pass);
         } catch (SQLException e) {

@@ -22,10 +22,14 @@ public class CategoryPiePanel extends JPanel {
     static { RP.setMinimumFractionDigits(0); RP.setMaximumFractionDigits(0); }
 
     private static final Color[] PALETTE = {
-            new Color(91, 108, 214), new Color(32, 163, 158), new Color(238, 108, 88),
-            new Color(150, 104, 205), new Color(62, 170, 110), new Color(70, 160, 225),
-            new Color(222, 92, 140), new Color(100, 120, 145), new Color(110, 190, 170),
-            new Color(120, 80, 130)
+            new Color(226, 197, 154),
+            new Color(23, 73, 27),
+            new Color(232, 117, 67),
+            new Color(87, 58, 38),
+            new Color(209, 200, 102),
+            new Color(49, 71, 136),
+            new Color(104, 52, 52),
+            new Color(92, 164, 200)
     };
 
     private static final int RING_TOP = 72, MAX_DIAMETER = 220, ROW_H = 40;
@@ -182,12 +186,6 @@ public class CategoryPiePanel extends JPanel {
         double d = diameter(), x0 = (w - d) / 2.0, y0 = RING_TOP, hole = d * INNER_RATIO;
         Ellipse2D holeShape = new Ellipse2D.Double(x0 + (d - hole) / 2.0, y0 + (d - hole) / 2.0, hole, hole);
 
-        for (int i = 8; i >= 1; i--) {
-            double grow = i * 1.5;
-            g2.setColor(new Color(60, 45, 20, 7));
-            g2.fill(new Ellipse2D.Double(x0 - grow, y0 + 9 - grow, d + 2 * grow, d + 2 * grow));
-        }
-
         int n = data.size();
         double gap = n > 1 ? 2.5 : 0, start = 90;
         for (int i = 0; i < n; i++) {
@@ -202,9 +200,7 @@ public class CategoryPiePanel extends JPanel {
                 double mid = Math.toRadians(start - sweep / 2.0);
                 seg.transform(AffineTransform.getTranslateInstance(Math.cos(mid) * 7, -Math.sin(mid) * 7));
             }
-            Color base = (hover >= 0 && hover != i) ? mix(colorOf(i), Color.WHITE, 0.45) : colorOf(i);
-            g2.setPaint(new GradientPaint(0f, (float) y0, mix(base, Color.WHITE, 0.22),
-                    0f, (float) (y0 + d), mix(base, Color.BLACK, 0.12)));
+            g2.setColor(colorOf(i));
             g2.fill(seg);
             g2.setStroke(new BasicStroke(1f));
             g2.setColor(new Color(255, 255, 255, 90));
@@ -213,10 +209,6 @@ public class CategoryPiePanel extends JPanel {
         }
 
         g2.setColor(Color.WHITE);
-        g2.fill(holeShape);
-        g2.setPaint(new RadialGradientPaint(new Point2D.Double(w / 2.0, y0 + d / 2.0), (float) (hole / 2.0),
-                new float[]{0f, 0.82f, 1f},
-                new Color[]{new Color(255, 255, 255, 0), new Color(255, 255, 255, 0), new Color(60, 45, 20, 38)}));
         g2.fill(holeShape);
         g2.setStroke(new BasicStroke(1f));
         g2.setColor(new Color(0, 0, 0, 18));

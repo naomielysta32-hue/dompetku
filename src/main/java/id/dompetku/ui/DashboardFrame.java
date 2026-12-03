@@ -53,6 +53,7 @@ public class DashboardFrame extends JFrame {
     private final JLabel lblSelisih = new JLabel("Rp 0", SwingConstants.LEFT);
     private final JLabel lblStatusTarget = new JLabel("Memuat...", SwingConstants.LEFT);
     private final JLabel lblStatusUtang = new JLabel("Memuat...", SwingConstants.LEFT);
+    private JButton btnTambahSetoran;
 
     private final JTable tblRincian = new JTable();
     private final CardLayout cards = new CardLayout();
@@ -994,9 +995,12 @@ public class DashboardFrame extends JFrame {
         JPanel p = Theme.page();
         p.setLayout(new BorderLayout(0, 16));
 
-        JButton add = Theme.button("+ Buat Impian"), con = Theme.buttonDark("+ Tambah Setoran");
+        JButton add = Theme.button("+ Buat Impian");
+
+        btnTambahSetoran = Theme.buttonDark("+ Tambah Setoran");
+
         add.addActionListener(e -> addTarget());
-        con.addActionListener(e -> contribute());
+        btnTambahSetoran.addActionListener(e -> contribute());
 
         JPanel titlePanel = new JPanel();
         titlePanel.setOpaque(false);
@@ -1007,7 +1011,7 @@ public class DashboardFrame extends JFrame {
         JPanel header = new JPanel(new BorderLayout(10, 10));
         header.setOpaque(false);
         header.add(titlePanel, BorderLayout.WEST);
-        header.add(Theme.buttonRow(con, add), BorderLayout.EAST);
+        header.add(Theme.buttonRow(btnTambahSetoran, add), BorderLayout.EAST);
         p.add(header, BorderLayout.NORTH);
 
         JPanel cards = new JPanel();
@@ -1029,6 +1033,15 @@ public class DashboardFrame extends JFrame {
         container.removeAll();
         try {
             List<String[]> targets = dao.target(user.getIdPengguna());
+            boolean adaTargetAktif = targets.stream()
+                    .anyMatch(r -> {
+                        BigDecimal target = new BigDecimal(r[2]);
+                        BigDecimal terkumpul = new BigDecimal(r[3]);
+
+                        return terkumpul.compareTo(target) < 0;
+                    });
+
+            btnTambahSetoran.setEnabled(adaTargetAktif);
             if (targets.isEmpty()) {
                 JPanel empty = Theme.card();
                 empty.setLayout(new BoxLayout(empty, BoxLayout.Y_AXIS));
@@ -1202,34 +1215,60 @@ public class DashboardFrame extends JFrame {
     private void contribute() {
         try {
             var targets = dao.target(user.getIdPengguna());
-            if (targets.isEmpty()) { info("Buat target tabungan terlebih dahulu."); return; }
 
-            var activeTargets = targets.stream().filter(r -> {
-                BigDecimal targetNom = new BigDecimal(r[2]);
-                BigDecimal terkumpul = new BigDecimal(r[3]);
-                return !"TERCAPAI".equalsIgnoreCase(r[4])
-                        && !"DIBATALKAN".equalsIgnoreCase(r[4])
-                        && terkumpul.compareTo(targetNom) < 0;
-            }).toList();
+            // Mengambil target yang belum tercapai
+            List<String[]> targetAktif = targets.stream()
+                    .filter(r -> {
+                        BigDecimal target = new BigDecimal(r[2]);
+                        BigDecimal terkumpul = new BigDecimal(r[3]);
 
-            if (activeTargets.isEmpty()) {
-                Dialogs.showMessageDialog(this,
-                        "Semua target tabungan sudah tercapai! Tidak dapat mengisi setoran lagi untuk target yang sudah tercapai.",
-                        "Target Tercapai", JOptionPane.WARNING_MESSAGE);
+                        return terkumpul.compareTo(target) < 0;
+                    })
+                    .toList();
+
+            if (targetAktif.isEmpty()) {
+                info("Semua target tabungan sudah tercapai.");
                 return;
             }
 
-            JComboBox<String> c = combo(activeTargets.stream().map(r -> {
-                BigDecimal sisa = new BigDecimal(r[2]).subtract(new BigDecimal(r[3])).max(BigDecimal.ZERO);
-                return r[1] + " (Sisa " + money(sisa) + ")";
-            }).toList());
-            JTextField n = Theme.rupiahField(null), k = new JTextField();
+            JComboBox<String> c = combo(
+                    targetAktif.stream()
+                            .map(r -> r[1])
+                            .toList()
+            );
 
-            if (Dialogs.showConfirmDialog(this, new Object[]{"Target Impian:", c, "Nominal Setoran (Rp):", n, "Keterangan/Sumber Dana:", k},
-                    "Tambah Setoran Tabungan", JOptionPane.OK_CANCEL_OPTION) != JOptionPane.OK_OPTION) return;
-            if (c.getSelectedIndex() < 0) { info("Pilih target tabungan terlebih dahulu."); return; }
-            dao.kontribusi(user.getIdPengguna(), Long.parseLong(activeTargets.get(c.getSelectedIndex())[0]), amount(n.getText()), k.getText());
+            JTextField n = Theme.rupiahField(null);
+            JTextField k = new JTextField();
+
+            if (Dialogs.showConfirmDialog(
+                    this,
+                    new Object[]{
+                            "Target Impian:", c,
+                            "Nominal Setoran (Rp):", n,
+                            "Keterangan/Sumber Dana:", k
+                    },
+                    "Tambah Setoran Tabungan",
+                    JOptionPane.OK_CANCEL_OPTION
+            ) != JOptionPane.OK_OPTION) {
+                return;
+            }
+
+            if (c.getSelectedIndex() < 0) {
+                info("Pilih target tabungan terlebih dahulu.");
+                return;
+            }
+
+            String[] selected = targetAktif.get(c.getSelectedIndex());
+
+            dao.kontribusi(
+                    user.getIdPengguna(),
+                    Long.parseLong(selected[0]),
+                    amount(n.getText()),
+                    k.getText()
+            );
+
             refreshAll();
+
         } catch (Exception e) {
             error(e);
         }
