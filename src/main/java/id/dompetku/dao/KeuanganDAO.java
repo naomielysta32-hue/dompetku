@@ -851,28 +851,53 @@ public class KeuanganDAO extends BaseDAO {
         return queryList(q, r -> rowStrings(r, 9), uid);
     }
 
-    public void kontribusi(long uid, long target, BigDecimal nominal, String ket) throws SQLException {
+    /**
+     * Setoran ke target tabungan.
+     * - Ditolak jika nominal melebihi sisa target.
+     * - Otomatis tercatat sebagai transaksi PENGELUARAN (kategori "Tabungan") dan memotong saldo dompet.
+     * Semua dalam satu transaksi DB: kalau salah satu gagal, semuanya dibatalkan.
+     */
+    public void kontribusi(long uid, long target, long idDompet, BigDecimal nominal, String ket) throws SQLException {
         if (nominal == null || nominal.signum() <= 0) throw new IllegalArgumentException("Nominal kontribusi harus positif.");
+        if (nominal.scale() > 2) throw new IllegalArgumentException("Nominal maksimal memiliki dua angka di belakang koma.");
+        if (idDompet <= 0) throw new IllegalArgumentException("Silakan pilih dompet.");
+
         inTransaction(c -> {
             Object[] info = queryOne(c,
-                    "SELECT target_nominal, status_target FROM target_tabungan WHERE id_target=? AND id_pengguna=? FOR UPDATE",
-                    r -> new Object[]{r.getBigDecimal(1), r.getString(2)}, target, uid)
+                    "SELECT target_nominal, status_target, nama_target FROM target_tabungan WHERE id_target=? AND id_pengguna=? FOR UPDATE",
+                    r -> new Object[]{r.getBigDecimal(1), r.getString(2), r.getString(3)}, target, uid)
                     .orElseThrow(() -> new SQLException("Target tidak ditemukan."));
             BigDecimal targetNominal = (BigDecimal) info[0];
             String status = (String) info[1];
-            BigDecimal terkumpul = queryOne(c,
-                    "SELECT COALESCE(SUM(nominal),0) FROM kontribusi_tabungan WHERE id_target=?",
-                    r -> r.getBigDecimal(1), target).orElse(BigDecimal.ZERO);
+            String namaTarget = (String) info[2];
 
-            if ("TERCAPAI".equalsIgnoreCase(status) || terkumpul.compareTo(targetNominal) >= 0) {
-                throw new SQLException("Target tabungan sudah tercapai dan tidak boleh diisi setoran lagi.");
-            }
             if ("DIBATALKAN".equalsIgnoreCase(status)) {
                 throw new SQLException("Target tabungan sudah dibatalkan.");
             }
 
+            BigDecimal terkumpul = queryOne(c,
+                    "SELECT COALESCE(SUM(nominal),0) FROM kontribusi_tabungan WHERE id_target=?",
+                    r -> r.getBigDecimal(1), target).orElse(BigDecimal.ZERO);
+            BigDecimal sisa = targetNominal.subtract(terkumpul);
+
+            if ("TERCAPAI".equalsIgnoreCase(status) || sisa.signum() <= 0) {
+                throw new SQLException("Target tabungan sudah tercapai dan tidak boleh diisi setoran lagi.");
+            }
+            if (nominal.compareTo(sisa) > 0) {
+                throw new SQLException("Setoran melebihi sisa target (sisa " + formatRupiah(sisa) + ").");
+            }
+
+            if (!ownsWallet(c, uid, idDompet)) throw new SQLException("Dompet bukan milik akun ini.");
+            queryOne(c, "SELECT id_dompet FROM dompet WHERE id_dompet=? FOR UPDATE", r -> r.getLong(1), idDompet);
+            if (saldo(c, idDompet).compareTo(nominal) < 0) {
+                throw new SQLException("Saldo dompet tidak mencukupi.");
+            }
+
             executeUpdate(c, "INSERT INTO kontribusi_tabungan(id_target,nominal,keterangan) VALUES(?,?,?)",
                     target, nominal, ket);
+            insertTransaksi(c, idDompet, kategoriTabungan(c, uid), "PENGELUARAN", nominal,
+                    LocalDateTime.now(), "Setoran Tabungan: " + namaTarget);
+
             String updateStatus = """
                     UPDATE target_tabungan SET status_target=CASE
                         WHEN (SELECT COALESCE(SUM(nominal),0) FROM kontribusi_tabungan WHERE id_target=?) >= target_nominal
@@ -881,6 +906,20 @@ public class KeuanganDAO extends BaseDAO {
                     """;
             executeUpdate(c, updateStatus, target, target);
         });
+    }
+
+    /** Ambil id kategori pengeluaran "Tabungan"; dibuat otomatis kalau belum ada. */
+    private long kategoriTabungan(Connection c, long uid) throws SQLException {
+        Optional<Long> ada = queryOne(c, """
+                SELECT id_kategori FROM kategori
+                WHERE jenis_kategori='PENGELUARAN' AND LOWER(nama_kategori)='tabungan'
+                  AND (id_pengguna IS NULL OR id_pengguna=?) LIMIT 1
+                """, r -> r.getLong(1), uid);
+        if (ada.isPresent()) return ada.get();
+        return queryOne(c,
+                "INSERT INTO kategori(id_pengguna,nama_kategori,jenis_kategori) VALUES(?,?,'PENGELUARAN') RETURNING id_kategori",
+                r -> r.getLong(1), uid, "Tabungan")
+                .orElseThrow(() -> new SQLException("Gagal membuat kategori Tabungan."));
     }
 
     // ================= UTANG PIUTANG =================

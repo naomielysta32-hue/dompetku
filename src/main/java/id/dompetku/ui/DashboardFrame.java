@@ -1219,12 +1219,7 @@ public class DashboardFrame extends JFrame {
 
             // Mengambil target yang belum tercapai
             List<String[]> targetAktif = targets.stream()
-                    .filter(r -> {
-                        BigDecimal target = new BigDecimal(r[2]);
-                        BigDecimal terkumpul = new BigDecimal(r[3]);
-
-                        return terkumpul.compareTo(target) < 0;
-                    })
+                    .filter(r -> new BigDecimal(r[3]).compareTo(new BigDecimal(r[2])) < 0)
                     .toList();
 
             if (targetAktif.isEmpty()) {
@@ -1232,12 +1227,18 @@ public class DashboardFrame extends JFrame {
                 return;
             }
 
-            JComboBox<String> c = combo(
-                    targetAktif.stream()
-                            .map(r -> r[1])
-                            .toList()
-            );
+            var wallets = dao.dompet(user.getIdPengguna());
+            if (wallets.isEmpty()) {
+                info("Buat dompet terlebih dahulu.");
+                return;
+            }
 
+            JComboBox<String> c = combo(targetAktif.stream()
+                    .map(r -> r[1] + " (sisa " + money(new BigDecimal(r[2]).subtract(new BigDecimal(r[3]))) + ")")
+                    .toList());
+            JComboBox<String> walletCombo = combo(wallets.stream()
+                    .map(w -> w.nama() + " (" + money(w.saldo()) + ")")
+                    .toList());
             JTextField n = Theme.rupiahField(null);
             JTextField k = new JTextField();
 
@@ -1245,6 +1246,7 @@ public class DashboardFrame extends JFrame {
                     this,
                     new Object[]{
                             "Target Impian:", c,
+                            "Ambil dari Dompet:", walletCombo,
                             "Nominal Setoran (Rp):", n,
                             "Keterangan/Sumber Dana:", k
                     },
@@ -1254,8 +1256,8 @@ public class DashboardFrame extends JFrame {
                 return;
             }
 
-            if (c.getSelectedIndex() < 0) {
-                info("Pilih target tabungan terlebih dahulu.");
+            if (c.getSelectedIndex() < 0 || walletCombo.getSelectedIndex() < 0) {
+                info("Pilih target dan dompet terlebih dahulu.");
                 return;
             }
 
@@ -1264,6 +1266,7 @@ public class DashboardFrame extends JFrame {
             dao.kontribusi(
                     user.getIdPengguna(),
                     Long.parseLong(selected[0]),
+                    wallets.get(walletCombo.getSelectedIndex()).id(),
                     amount(n.getText()),
                     k.getText()
             );
